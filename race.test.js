@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { LAP, height, roadY, corridor } from "./world.js";
-import { LAPS, START, FINISH, GATES, RING, next, line, racer, grid, engine, cross, drive, bump, fire, fly, shoot, order, lock } from "./race.js";
+import { LAPS, START, FINISH, GATES, RING, next, line, racer, grid, engine, cross, drive, bump, pad, tow, graze, PADS, fire, fly, shoot, order, lock } from "./race.js";
 // every ring hangs free in the air and inside the flying corridor, and the way between the gates stays above the ground
 for (const g of GATES) if (g.air) { const c = corridor(g.m); assert(g.u >= c.l && g.u <= c.r, "ring outside " + g.m); assert(roadY(g.m) + g.y - RING > Math.max(0, height(g.u, g.m)), "ring in the ground " + g.m); }
 for (let d = 0; d < 2 * LAP; d += 10) { const n = next(d); assert(n.at > d && n.at - d < 800, "gate distance " + d); assert(line(d).every(Number.isFinite)); }
+{ const a = racer(0, { d: PADS[0][0] + 1, u: PADS[0][1], y: roadY(PADS[0][0] + 1), v: 80 }), b = racer(1, { d: a.d + 1, u: a.u + 2.6, y: a.y, v: 70 }); assert(pad(a, a.d - 3) && a.v > 100, "pad"); a.u += 4; assert(!pad(a, a.d - 3), "beside the pad"); a.u -= 4; const n = a.n; assert(graze(a, [a, b], .1) === b && a.n > n && !graze(a, [a, b], .1), "near miss pays once"); b.u = a.u; b.d = a.d + 20; assert(tow(a, [a, b]) > .5 && tow(b, [a, b]) === 0, "slipstream"); }
 // a whole race: number 0 drives like a flawless human (kind "car+jet"), a slower one, or one who flies all the way as a jet
 function race(kind) {
   const all = Array.from({ length: 12 }, (_, i) => racer(i)), me = all[0], rockets = [], st = {}; grid(all); let t = 0, misses = 0, hits = 0, lead = 0, near = 0, n = 0; const dt = 1 / 30;

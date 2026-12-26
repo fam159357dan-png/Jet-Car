@@ -3,6 +3,8 @@ import { LAP, clamp, ss, mod, rnd, roadY, height, corridor } from "./world.js";
 export const LAPS = 2, START = 120, FINISH = START + LAPS * LAP, RING = 15, STUN = 3.5, MORPH = .5, AMMO = 3;
 // gates of one lap: metres, and for rings in the sky also the side offset and height above the road. A road arch can only be passed by the car, a ring only by the jet
 export const GATES = [[450], [1000], [1550], [2100], [2750, 40, 34], [3250, 20, 40], [3800], [4250], [4900, 0, 40], [5450, 80, 24], [6050, 84, 32], [6650, 0, 40], [7350], [7850], [8250, 6, 29], [8700, -6, 30], [9150], [9500]].map(([m, u = 0, y = 0]) => ({ m, u, y, air: y > 0 }));
+// boost pads on the road: metres and offset, one of the four lanes
+export const PADS = [[720, 1.7], [1280, -5], [1830, 5], [4030, -1.7], [7600, 1.7], [8000, -5], [9330, 5]];
 export function next(d) { const m = mod(d); let i = GATES.findIndex(g => g.m > m); const wrap = i < 0; if (wrap) i = 0; return { i, g: GATES[i], at: d - m + GATES[i].m + (wrap ? LAP : 0), prev: GATES[(i || GATES.length) - 1] }; }
 /** the ideal way from gate to gate: [metres right of the road, metres above it] */
 export function line(d) { const { g, at, prev } = next(d), len = mod(g.m - prev.m), t = clamp(1 - (at - d) / len, 0, 1), k = ss(0, .8, t); return [prev.u + (g.u - prev.u) * k, prev.y + (g.y - prev.y) * ss(0, prev.air ? .9 : .6, t)]; }
@@ -21,6 +23,12 @@ export function cross(r, d0) {
   const { g, at } = next(d0); if (r.d < at || r.stun > 0) return; const y = r.y - roadY(at), ok = g.air ? Math.hypot(r.u - g.u, y - g.y) < RING : Math.abs(r.u) < 9 && y < 7;
   if (ok) { r.got++; r.n = Math.min(1, r.n + .3); if (r.got % 3 === 0) r.ammo = Math.min(AMMO, r.ammo + 1); } else r.stun = STUN; return { g, ok };
 }
+/** did the car drive over a boost pad between d0 and r.d? */
+export function pad(r, d0) { if (r.m > .5 || r.y - roadY(r.d) > .5) return false; for (const [m, u] of PADS) { const at = d0 - mod(d0) + m + (mod(d0) > m ? LAP : 0); if (r.d >= at && Math.abs(r.u - u) < 1.9) { r.v += 22; r.n = Math.min(1, r.n + .15); return true; } } return false; }
+/** slipstream: 0…1 right behind another racer */
+export const tow = (r, all) => all.reduce((k, o) => { const a = o.d - r.d; return o !== r && a > 0 && a < 45 && Math.abs(o.u - r.u) < 2.4 && Math.abs(o.y - r.y) < 5 ? Math.max(k, 1 - a / 90) : k; }, 0);
+/** passing somebody within a hair's breadth pays nitro, once in four seconds for each rival */
+export function graze(me, all, dt) { let hit = null; for (const o of all) if (o !== me) { o.gz = Math.max(0, (o.gz || 0) - dt); const u = Math.abs(o.u - me.u), jet = me.m > .5 && o.m > .5, car = me.m < .5 && o.m < .5; if (!o.gz && !(me.stun > 0) && Math.abs(o.d - me.d) < 3 && Math.abs(o.y - me.y) < 3 && Math.abs(o.v - me.v) > 1.5 && (jet ? u > 6 && u < 10 : car && u > 2.1 && u < 3.3)) { o.gz = 4; me.n = Math.min(1, me.n + .1); hit = o; } } return hit; }
 export const order = all => [...all].sort((a, b) => (a.done || 1e9) - (b.done || 1e9) || b.d - a.d);
 
 /** one step of a computer racer. me = the player, all = everybody */
@@ -33,10 +41,10 @@ export function drive(r, all, me, dt, t) {
   const skill = r === me ? 1 : .925 + .065 * rnd(r.i, 77) + draft - clamp(gap / 260, -1, 1) * .05; engine(r, 1, want, r.nitro, dt, r.stun > 0 ? 1 : skill); r.d += r.v * dt;
   const wu = r.to ? clamp(lu + ((r.i * 5) % 11 - 5) * 1.5, c.l + 2, c.r - 2) : clamp(lane, -5.6, 5.6), side = clamp((wu - r.u) * 1.6, r.y > ry + 3 ? -46 : -9, r.y > ry + 3 ? 46 : 9); r.lean = side; r.u += side * dt;
   if (r.to) { const wy = Math.max(ry + ly + ((r.i * 3) % 7 - 3) * 1.6, Math.max(0, height(r.u, r.d + r.v * .4)) + 9); r.y += clamp((wy - r.y) * 2, -34, 34) * dt; } else r.y = Math.max(ry, r.y - (12 + 34 * ss(0, 14, r.y - ry)) * dt); if (r.y < ry + .6 && !r.to) r.y = ry;
-  return cross(r, d0);
+  pad(r, d0); return cross(r, d0);
 }
 /** cars and jets that touch push each other aside */
-export function bump(all) { for (let i = 0; i < all.length; i++) for (let k = i + 1; k < all.length; k++) { const a = all[i], b = all[k], air = a.m > .5 || b.m > .5, w = air ? 6 : 2.1, u = b.u - a.u; if (Math.abs(a.d - b.d) < 4.6 && Math.abs(u) < w && Math.abs(a.y - b.y) < 1.6) { const p = (w - Math.abs(u)) * .12 * (u < 0 ? -1 : 1); a.u -= p; b.u += p; } } }
+export function bump(all, touch) { for (let i = 0; i < all.length; i++) for (let k = i + 1; k < all.length; k++) { const a = all[i], b = all[k], air = a.m > .5 || b.m > .5, w = air ? 6 : 2.1, u = b.u - a.u; if (Math.abs(a.d - b.d) < 4.6 && Math.abs(u) < w && Math.abs(a.y - b.y) < 1.6) { const p = (w - Math.abs(u)) * .12 * (u < 0 ? -1 : 1); a.u -= p; b.u += p; touch?.(a, b); } } }
 
 /** the racer a rocket of r would go for: the nearest one ahead in sight */
 export function lock(r, all) { let best = null; for (const o of all) { const a = o.d - r.d; if (o !== r && !o.done && a > 12 && a < 420 && !(o.stun > 0) && Math.abs(o.u - r.u) < 25 + a * .3 && (!best || a < best.d - r.d)) best = o; } return best; }

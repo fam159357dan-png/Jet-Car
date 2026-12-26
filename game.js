@@ -2,8 +2,9 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { LAP, BRIDGES, clamp, ss, mod, rnd, noise, fbm, zone, roadX, roadY, slope, height, corridor } from "./world.js";
-import { LAPS, START, FINISH, GATES, RING, STUN, MORPH, AMMO, next, line, racer, grid, engine, cross, order, drive, bump, lock, fire, fly, shoot } from "./race.js";
-import { G, palette, patch, skyMaterial, terrainMaterial, roadMaterial, waterMaterial, cityMaterial, makePost } from "./look.js";
+import { LAPS, START, FINISH, GATES, PADS, RING, STUN, MORPH, AMMO, next, line, racer, grid, engine, cross, pad, tow, graze, order, drive, bump, lock, fire, fly, shoot } from "./race.js";
+import { G, palette, patch, skyMaterial, terrainMaterial, roadMaterial, waterMaterial, cityMaterial, neonMaterial, WORDS, makePost } from "./look.js";
+import { S, mem, wake, play, volume, prepare, frame as hear } from "./sound.js";
 
 const $ = id => document.getElementById(id), V = (x, y, z) => new THREE.Vector3(x, y, z), calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const R = new THREE.WebGLRenderer({ canvas: $("c"), powerPreference: "high-performance" }); R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFShadowMap; R.shadowMap.autoUpdate = false; R.info.autoReset = false;
@@ -21,7 +22,7 @@ const CH = 200, AHEAD = 13, half = [0, 8.2, 8.8, 9.6, 11, 12.5, 14, 16, 18, 21, 
 const US = [...half.slice(1).reverse().map(x => -x), ...half], NU = US.length, STEP = 8, NR = CH / STEP;
 const M = {
   ground: terrainMaterial(), road: roadMaterial(), city: cityMaterial(0), tower: cityMaterial(1), steel: patch(new THREE.MeshStandardMaterial({ color: "#b9b4b2", roughness: .4, metalness: .7, side: THREE.DoubleSide })), wood: patch(new THREE.MeshStandardMaterial({ color: "#3b2f2b", roughness: .9 })),
-  shade: new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide }), pine: patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide })), lamp: patch(new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.9, 1.3) })), wire: patch(new THREE.LineBasicMaterial({ color: "#171216", transparent: true, opacity: .75 })),
+  shade: new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide }), pine: patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide })), lamp: patch(new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.9, 1.3) })), neon: neonMaterial(), wire: patch(new THREE.LineBasicMaterial({ color: "#171216", transparent: true, opacity: .75 })),
 };
 function cone(y, h, r, n, jag, shade) {
   const p = [], c = [], col = [.55 * shade, .8 * shade, .5 * shade]; for (let i = 0; i < n; i++) { const a = i / n * 6.2832, b = (i + 1) / n * 6.2832, r1 = r * (i % 2 ? jag : 1), r2 = r * ((i + 1) % 2 ? jag : 1), d = .16 * h; p.push(0, y + h, 0, Math.cos(b) * r2, y - ((i + 1) % 2 ? 0 : d), Math.sin(b) * r2, Math.cos(a) * r1, y - (i % 2 ? 0 : d), Math.sin(a) * r1); c.push(...col.map(x => x * 1.25), ...col.map(x => x * .7), ...col.map(x => x * .7)); }
@@ -29,6 +30,7 @@ function cone(y, h, r, n, jag, shade) {
 }
 M.pine.vertexColors = true;
 const PINE = mergeGeometries([cone(-.02, .18, .03, 5, 1, .35), ...[0, 1, 2, 3, 4, 5, 6, 7].map(k => cone(.12 + k * .1, .23 - k * .008, .25 - k * .028, 12, .5, .42 + k * .05).rotateY(k * 1.7))]), PINE_FAR = mergeGeometries([cone(.08, .5, .2, 5, 1, .5), cone(.42, .58, .13, 5, 1, .7)]);
+const SIGN = new THREE.PlaneGeometry(1, 1);
 const LEAF = (() => { const g = new THREE.IcosahedronGeometry(1, 2), p = g.attributes.position, c = []; for (let i = 0; i < p.count; i++) { const k = .5 + .75 * noise(p.getX(i) * 3.3 + 9, p.getY(i) * 3.3 + p.getZ(i) * 5 + 9); p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 1.15 + 3.4, p.getZ(i) * k); const s = .55 + .35 * p.getY(i) / 4; c.push(.3 * s, .62 * s, .2 * s); } g.setAttribute("color", new THREE.Float32BufferAttribute(c, 3)); g.computeVertexNormals(); g.deleteAttribute("uv"); return mergeGeometries([g, cone(0, 3, .14, 5, 1, .3)]); })();
 const BOX = new THREE.BoxGeometry(1, 1, 1).translate(0, .5, 0), CYL = new THREE.CylinderGeometry(.5, .5, 1, 40, 1).translate(0, .5, 0);
 const at = (u, d, y) => V(roadX(d) + u, y, -d), tmp = new THREE.Object3D();
@@ -67,14 +69,15 @@ function build(n) {
     const side = p => Math.abs(p[0].x - roadX(-p[0].z)), close = L.filter(p => side(p) < 110), near = add(inst(PINE, M.pine, close, false, false)), far = add(inst(PINE_FAR, M.pine, close, false)); add(inst(PINE_FAR, M.pine, L.filter(p => side(p) >= 110), false)); add(inst(PINE_FAR, M.shade, L.filter(p => side(p) < 60), true, false)); g.userData.lod = [near, far];
   }
   if (Cc > .5) {   // city: blocks along the avenue
-    const b = [], t = [], lamps = [], heads = [], trees = [], put = (arr, u, d, w, h, l, s) => { const e = [at(u, d, 9.7), w, h, l, 0]; e.s = s; arr.push(e); };
+    const b = [], t = [], lamps = [], heads = [], trees = [], signs = [], put = (arr, u, d, w, h, l, s) => { const e = [at(u, d, 9.7), w, h, l, 0]; e.s = s; arr.push(e); };
     for (let row = 0; row < 4; row++) for (const sd of [-1, 1]) for (let k = 0; k < 4; k++) {
       const s = rnd(n * 31 + k, row * 2 + (sd > 0)), s2 = rnd(k + 90, n * 13 + row + sd), w = 24 + s * 8, l = 34 + s2 * 9, u = sd * (24.5 + w / 2 + row * 42), d = d0 + 34 + k * 48 + (k > 1 ? 14 : 0) - 8, h = (row ? 60 : 38) + s2 * (row ? 110 : 78);
       if (s > .86 && row < 2) { put(t, u, d, w * 1.05, h * 1.25, w * 1.05, s2); continue; } put(b, u, d, w, h, l, s); put(b, u + (s - .5) * 6, d, w * .62, h + 9 + s * 22, l * .6, s2); if (s2 > .55) { const e = [at(u, d, 9.7 + h + 8), .5, 34, .5, 0]; lamps.push(e); }
     }
+    for (let k = 0; k < 12; k++) { const sd = k % 2 ? 1 : -1, r = rnd(n * 17 + 5, k), z = 6 + r * 8, d = d0 + 6 + (k >> 1) * 33 + r * 12, e = [at(sd * (22.6 - r * 2.5), d, 19 + rnd(k, n * 3) * 20 + z / 2), z / 3.4, z, 1, 0]; e.s = (n * 5 + k * 3) % WORDS.length; signs.push(e); }
     for (const q of BRIDGES) if (q >= m0 && q < m0 + CH) { put(b, 0, d0 + q - m0, 62, 7, 7, .1); b.at(-1)[0].y = 62; }
     for (let k = 0; k < 8; k++) for (const sd of [-1, 1]) { const d = d0 + k * 25; lamps.push([at(sd * 9, d, 10), .14, 7, .14], [at(sd * 8.2, d, 16.9), 1.8, .1, .12]); heads.push([at(sd * 7.7, d, 16.72), .8, .12, .3]); for (const o of [8, 16.5]) trees.push([at(sd * 11.4, d + o, 9.9), 1.5, 1.35 + rnd(k, n + o) * .5, 1.5, k + o]); }
-    for (const [list, geo_, mat] of [[b, BOX, M.city], [t, CYL, M.tower]]) if (list.length) { const gg = geo_.clone(); gg.setAttribute("aS", new THREE.InstancedBufferAttribute(new Float32Array(list.map(e => e.s)), 1)); add(inst(gg, mat, list, false), gg); }
+    for (const [list, geo_, mat] of [[b, BOX, M.city], [t, CYL, M.tower], [signs, SIGN, M.neon]]) if (list.length) { const gg = geo_.clone(); gg.setAttribute("aS", new THREE.InstancedBufferAttribute(new Float32Array(list.map(e => e.s)), 1)); add(inst(gg, mat, list, false), gg); }
     add(inst(BOX, M.steel, lamps, true)); add(inst(BOX, M.lamp, heads, false)); add(inst(LEAF, M.pine, trees, true));
   }
   g.traverse(o => { o.matrixAutoUpdate = false; }); g.userData.free = () => { own.forEach(q => q.dispose()); g.children.forEach(o => o.isInstancedMesh && o.dispose()); }; scene.add(g); return g;
@@ -122,14 +125,29 @@ const startGate = (() => {
 })();
 function placeGates() {
   for (const q of gates) { const at = q.g.m + LAP * Math.ceil((s.d - 25 - q.g.m) / LAP); if (at !== q.at) { q.at = at; q.o.position.set(roadX(at) + q.g.u, roadY(at) + q.g.y, -at); q.o.rotation.y = -Math.atan(slope(roadX, at)); } q.o.visible = at - s.d < 1500; q.lit.material = q.done === at ? lampX : q.g.air ? lampB : lampO; }
+  for (const q of pads) { const at = q.m + LAP * Math.ceil((s.d - 25 - q.m) / LAP); q.o.visible = at - s.d < 420; if (q.o.visible) { q.o.position.set(roadX(at) + q.u, roadY(at) + .06, -at); q.o.rotation.set(0, -Math.atan(slope(roadX, at)), 0); } }
   const at = START + LAP * Math.ceil((s.d - 25 - START) / LAP); startGate.position.set(roadX(at), roadY(at), -at); startGate.rotation.y = -Math.atan(slope(roadX, at)); startGate.visible = at - s.d < 1500;
 }
+// boost pads: glowing arrows on the road
+const pads = (() => { const c = document.createElement("canvas"); c.width = 128; c.height = 256; const x = c.getContext("2d"); x.strokeStyle = "#fff"; x.lineWidth = 20; x.lineJoin = "round"; for (let k = 0; k < 3; k++) { x.beginPath(); x.moveTo(22, 82 + k * 82); x.lineTo(64, 34 + k * 82); x.lineTo(106, 82 + k * 82); x.stroke(); } const t = new THREE.CanvasTexture(c), m = patch(new THREE.MeshBasicMaterial({ map: t, color: new THREE.Color(.3, 2.2, 1.6), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 })), g = new THREE.PlaneGeometry(3.4, 9).rotateX(-Math.PI / 2);
+  return PADS.map(([m0, u]) => { const o = new THREE.Mesh(g, m); scene.add(o); return { m: m0, u, o }; }); })();
+// rain: streaks in a box that travels with the camera; the slant comes from the speed
+const rain = (() => { const N = 1500, p = new Float32Array(N * 6), e = new Float32Array(N * 2); for (let i = 0; i < N; i++) { const q = [rnd(i, 1) * 44, rnd(i, 2) * 26, rnd(i, 3) * 60]; p.set([...q, ...q], i * 6); e[i * 2 + 1] = 1; } const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(p, 3)); g.setAttribute("aE", new THREE.BufferAttribute(e, 1));
+  const o = new THREE.LineSegments(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uTime: G.uTime, uRain: G.uRain, uV: { value: 0 } }, vertexShader: `attribute float aE; uniform float uTime, uV, uRain; varying float vA; void main(){ vec3 B = vec3(44., 26., 60.), c = cameraPosition - vec3(0., 0., 22.), p = mod(position - vec3(0., uTime * 34., 0.) - c, B) - B * .5; vA = uRain * (1. - aE) * smoothstep(30., 18., length(p.xy)) * .32 / (1. + uV * .008); p += c + aE * vec3(0., 1.15, -uV * .007); gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.); }`, fragmentShader: `varying float vA; void main(){ gl_FragColor = vec4(vec3(.75, .85, 1.) * vA, 1.); }` })); o.frustumCulled = false; o.visible = false; scene.add(o); return o; })();
+// light beams in front of every car, one mesh for all twelve
+const beam = (() => { const m = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, .16, 1, 20, 1, true).rotateX(-Math.PI / 2).translate(0, 0, -.5).scale(1, .62, 1), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { uNight: G.uNight, uRain: G.uRain }, vertexShader: `varying float vZ; varying vec3 vN2, vV; void main(){ vZ = -position.z; mat4 M = modelViewMatrix * instanceMatrix; vec4 w = M * vec4(position, 1.); vN2 = mat3(M) * vec3(position.x, position.y * 2.6, 0.); vV = w.xyz; gl_Position = projectionMatrix * w; }`, fragmentShader: `uniform float uNight, uRain; varying float vZ; varying vec3 vN2, vV; void main(){ float f = abs(dot(normalize(vN2), normalize(vV))); gl_FragColor = vec4(vec3(1., .9, .74) * pow(f, 1.7) * pow(clamp(1. - vZ, 0., 1.), 2.2) * smoothstep(0., .04, vZ) * uNight * (.16 + .2 * uRain), 1.); }` }), 12); m.frustumCulled = false; m.visible = false; scene.add(m); return m; })();
+// the ghost of the player's best race
+const shade = (() => { const m = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uA: { value: 0 } }, vertexShader: `varying vec3 vN2, vV; void main(){ vec4 w = modelViewMatrix * vec4(position, 1.); vN2 = normalMatrix * normal; vV = w.xyz; gl_Position = projectionMatrix * w; }`, fragmentShader: `uniform float uA; varying vec3 vN2, vV; void main(){ float f = 1. - abs(dot(normalize(vN2), normalize(vV))); gl_FragColor = vec4(vec3(.35, .85, 1.) * (.06 + .9 * f * f) * uA, 1.); }` }), g = new THREE.Group(), sets = lite.map(o => { const q = o.clone(); q.traverse(e => { e.castShadow = false; if (e.isMesh) e.material = m; }); g.add(q); return q; }); g.visible = false; g.rotation.order = "YXZ"; scene.add(g); return { g, m, sets, run: mem.get("best"), rec: [] }; })();
+/** where the best run was after t seconds: [d, u, y, m] */
+function bestAt(t) { const r = shade.run?.p; if (!r) return null; const k = clamp(t / .2, 0, r.length - 1.001), i = Math.floor(k), f = k - i; return r[i].map((a, j) => a + (r[i + 1][j] - a) * f); }
+function bestTime(d) { const r = shade.run?.p; if (!r || d < r[0][0]) return null; let a = 0, b = r.length - 1; while (b - a > 1) { const c = a + b >> 1; r[c][0] < d ? a = c : b = c; } return .2 * (a + clamp((d - r[a][0]) / Math.max(.01, r[b][0] - r[a][0]), 0, 1)); }
+const tags = [0, 1, 2].map(() => { const e = document.createElement("div"); e.className = "tag"; e.innerHTML = "<i></i><span></span>"; document.body.insertBefore(e, $("aim")); return e; });
 // rockets
 const rockets = [], shells = Array.from({ length: 14 }, () => { const g = new THREE.Group(), b = new THREE.Mesh(mergeGeometries([new THREE.CylinderGeometry(.13, .13, 1.5, 10), new THREE.ConeGeometry(.13, .45, 10).translate(0, .97, 0), new THREE.BoxGeometry(.7, .3, .03).translate(0, -.6, 0), new THREE.BoxGeometry(.03, .3, .7).translate(0, -.6, 0)]).rotateX(-Math.PI / 2), M.steel), f = new THREE.Mesh(flameGeo, flame2); f.position.z = .7; f.scale.set(.17, .17, 2.6); g.add(b, f); g.visible = false; scene.add(both(g)); return g; });
 
 // wing-tip ribbons
 const TN = 70, trails = [-1, 1].map(s => { const g = new THREE.BufferGeometry(), p = new Float32Array(TN * 6), a = new Float32Array(TN * 2), ix = []; for (let i = 1; i < TN; i++) ix.push(i * 2 - 2, i * 2 - 1, i * 2, i * 2, i * 2 - 1, i * 2 + 1); g.setAttribute("position", new THREE.BufferAttribute(p, 3).setUsage(THREE.DynamicDrawUsage)); g.setAttribute("aA", new THREE.BufferAttribute(a, 1).setUsage(THREE.DynamicDrawUsage)); g.setIndex(ix);
-  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: `attribute float aA; varying float vA; void main(){ vec4 m = viewMatrix * vec4(position, 1.); vA = aA * smoothstep(3., 9., -m.z); gl_Position = projectionMatrix * m; }`, fragmentShader: `varying float vA; void main(){ gl_FragColor = vec4(1.05, .98, .92, vA); }` })); m.frustumCulled = false; scene.add(m); return { s, g, pts: [] }; });
+  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: `attribute float aA; varying float vA; void main(){ vec4 m = viewMatrix * vec4(position, 1.); vA = aA * smoothstep(3., 9., -m.z); gl_Position = projectionMatrix * m; }`, uniforms: { uC: { value: new THREE.Color(1.05, .98, .92) } }, fragmentShader: `uniform vec3 uC; varying float vA; void main(){ gl_FragColor = vec4(uC, vA); }` })); m.frustumCulled = false; scene.add(m); return { s, g, pts: [], c: m.material.uniforms.uC.value }; });
 // soft particles: spray, smoke, sparks
 const PN = 900, P = { i: 0, p: new Float32Array(PN * 3), v: new Float32Array(PN * 3), c: new Float32Array(PN * 4), s: new Float32Array(PN), life: new Float32Array(PN), max: new Float32Array(PN), grow: new Float32Array(PN), g: new Float32Array(PN), a: new Float32Array(PN) }, pg = new THREE.BufferGeometry();
 pg.setAttribute("position", new THREE.BufferAttribute(P.p, 3)); pg.setAttribute("aC", new THREE.BufferAttribute(P.c, 4)); pg.setAttribute("aS", new THREE.BufferAttribute(P.s, 1));
@@ -139,32 +157,35 @@ const vapor = new THREE.Mesh(new THREE.TorusGeometry(2.5, .8, 14, 48).scale(1, 1
 const bits = Array.from({ length: 9 }, () => { const m = new THREE.Mesh(BOX, M.steel); m.scale.set(.08, .34, 2.6); m.visible = false; scene.add(m); return { m, v: V(0, 0, 0), t: 0 }; });
 
 // ---------- state ----------
-const s = { ...racer(0), d: 0, u: 3.4, vu: 0, vy: 0, v: 55, bank: 0, roll: 0, air: false, nitro: 0, slow: 0, hit: 0, crash: 0, cone: 0, side: 0, auto: true, flash: 0, t: 0, wheel: 0 };
-const all = [s, ...rivals], game = { mode: "free", t: 0, shots: {} };   // mode: free ride, count(down), race, done
+const s = { ...racer(0), d: 0, u: 3.4, vu: 0, vy: 0, v: 55, bank: 0, roll: 0, air: false, nitro: 0, slow: 0, hit: 0, crash: 0, cone: 0, shake: 0, tow: 0, side: 0, auto: true, flash: 0, t: 0, wheel: 0 };
+const all = [s, ...rivals], game = { mode: "free", t: 0, shots: {}, night: 0, bolt: 0, slowmo: 0, split: null };   // mode: free ride, count(down), race, done
 const keys = new Set(), DOWN = c => keys.has(c), say = (t, ms = 1900) => { const n = $("note"); n.textContent = t; n.classList.add("on"); clearTimeout(say.t); say.t = setTimeout(() => n.classList.remove("on"), ms); };
 function shift(to = 1 - s.to) {
-  if (to === s.to) return; s.to = to; s.cone = 0; s.slow = calm ? 0 : 1; s.side = rnd(Math.floor(s.d), 5) > .5 ? 1 : -1; s.flash = calm ? 0 : .35; $("shift").textContent = to ? name(1) : name(0);
+  if (to === s.to) return; s.to = to; s.cone = 0; s.slow = calm ? 0 : 1; s.side = rnd(Math.floor(s.d), 5) > .5 ? 1 : -1; s.flash = calm ? 0 : .35; play(to ? "jet" : "car", .8); $("shift").textContent = to ? name(1) : name(0);
   if (to) { s.vy = Math.max(s.vy, 6); s.air = true; }
 }
 function auto(on) { s.auto = on; $("auto").textContent = "Автопилот: " + (on ? "вкл" : "выкл"); $("auto").setAttribute("aria-pressed", on); }
 function go(i) {
   const base = Math.floor(s.d / LAP) * LAP, to = [150, 3300, 6700][i]; reset(); s.d = base + to; s.u = i ? next(s.d).prev.u : 0; s.to = s.m = i ? 1 : 0; s.y = roadY(s.d) + (i ? 40 : 0); s.air = !!i; s.v = i ? 130 : 70; rivals.forEach((r, k) => Object.assign(r, racer(r.i), { d: s.d + (k % 3 ? 25 + k * 17 : -15 - k * 9), v: s.v, m: s.m, to: s.to, u: (k % 4 - 1.5) * 3.2, y: s.y })); arrive();
 }
-function reset() { Object.assign(s, racer(0), { vu: 0, vy: 0, bank: 0, roll: 0, air: false, nitro: 0, slow: 0, hit: 0, crash: 0, cone: 0, flash: 0 }); rockets.length = 0; view.i = 0; view.yaw = view.pitch = 0; keys.clear(); }
+function reset() { Object.assign(s, racer(0), { vu: 0, vy: 0, bank: 0, roll: 0, air: false, nitro: 0, slow: 0, hit: 0, crash: 0, cone: 0, flash: 0 }); rockets.length = 0; s.shake = 0; G.uBoom.value.w = 0; view.i = 0; view.yaw = view.pitch = 0; keys.clear(); }
 function arrive() { $("shift").textContent = name(s.to); trails.forEach(t => t.pts.length = 0); P.life.fill(0); P.c.fill(0); gates.forEach(g => g.done = -1); camPos.set(0, 0, 0); draw.z = -1; stream(s.d, true); refresh(true); }
 function mode(m) { game.mode = m; document.body.dataset.mode = m; game.t = 0; }
-function start() { mode("count"); game.t = -3.2; game.shots = {}; game.count = 0; reset(); grid(all); auto(false); arrive(); $("panel").hidden = true; }
-function free() { mode("free"); $("panel").hidden = true; auto(true); go(0); }
-function finish() { mode("done"); game.t = s.done; auto(true); view.i = 1; $("panel").hidden = false; $("menu").hidden = true; $("results").hidden = false; $("again").focus({ preventScroll: true }); results(); }
-const clock = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0").replace(".", ",")}`;
-function results() { const o = order(all), p = o.indexOf(s) + 1; $("title").textContent = p === 1 ? "Победа" : `${p} место из ${all.length}`; $("table").replaceChildren(...o.map(r => { const li = document.createElement("li"), dot = document.createElement("i"), t = document.createElement("span"), b = document.createElement("b"); dot.style.background = r === s ? "#ff9a3c" : NAMES[r.i][1]; t.textContent = NAMES[r.i][0]; b.textContent = r.done ? clock(r.done) : "едет"; if (r === s) li.className = "me"; li.append(dot, t, b); return li; })); $("sum").textContent = `Ворота ${s.got} из ${GATES.length * LAPS}, сбито соперников ${s.shot}`; }
-const touch = matchMedia("(pointer: coarse)").matches, name = jet => (jet ? "В машину" : "В самолёт") + (touch ? "" : " (пробел)");
+function start() { mode("count"); game.t = -3.2; game.night = 0; game.split = null; game.slowmo = 0; game.last = false; shade.rec = []; game.shots = {}; game.count = 0; reset(); grid(all); auto(false); arrive(); $("panel").hidden = true; }
+function free() { game.night = 0; $("night").textContent = "Ночь"; mode("free"); $("panel").hidden = true; auto(true); go(0); }
+function finish() { const o = order(all).indexOf(s), old = shade.run?.t; mode("done"); game.t = s.done; game.slowmo = calm ? 0 : 2; game.record = !old || s.done < old ? (old ? "Новый рекорд, быстрее на " + num(old - s.done) + " с" : "Первый результат записан, в следующий раз рядом поедет ваш призрак") : "Ваш рекорд " + clock(old); if (!old || s.done < old) { shade.run = { t: s.done, p: shade.rec }; mem.set("best", shade.run); } play(o < 3 ? "win" : "go", .7); auto(true); view.i = 1; $("panel").hidden = false; $("menu").hidden = true; $("results").hidden = false; $("again").focus({ preventScroll: true }); results(); }
+const num = x => Math.abs(x).toFixed(1).replace(".", ","), clock = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0").replace(".", ",")}`;
+function results() { const o = order(all), p = o.indexOf(s) + 1; $("title").textContent = p === 1 ? "Победа" : `${p} место из ${all.length}`; $("table").replaceChildren(...o.map(r => { const li = document.createElement("li"), dot = document.createElement("i"), t = document.createElement("span"), b = document.createElement("b"); dot.style.background = r === s ? "#ff9a3c" : NAMES[r.i][1]; t.textContent = NAMES[r.i][0]; b.textContent = r.done ? clock(r.done) : "едет"; if (r === s) li.className = "me"; li.append(dot, t, b); return li; })); $("sum").textContent = `Ворота ${s.got} из ${GATES.length * LAPS}, сбито соперников ${s.shot}. ${game.record}.`; }
+const touch = matchMedia("(pointer: coarse), (max-width: 700px)").matches, name = jet => (jet ? "В машину" : "В самолёт") + (touch ? "" : " (пробел)");
 const steerKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "KeyA", "KeyD", "KeyW", "KeyS", "ShiftLeft", "ShiftRight"], view = { i: 0, yaw: 0, pitch: 0, a: 0, p: 0, drag: null, idle: 0 }, VIEWS = [["сзади", 0, 0], ["сбоку", 1.45, .02], ["спереди", 2.75, .06], ["сверху", .5, .75]];
 function look2() { view.i = (view.i + 1) % VIEWS.length; view.yaw = view.pitch = 0; say("Вид " + VIEWS[view.i][0], 1100); }
 function launch() { if (s.stun > 0 || game.mode === "count") return; if (!s.ammo) return say("Ракет нет: дают за каждые третьи ворота", 1400); const k = fire(s, all, rockets); if (k) { k.off = 0; if (!k.to) say("Мимо: впереди нет цели", 1200); } }
 function press(c, repeat) { if (game.mode === "done" || !$("panel").hidden) return; if (repeat && !steerKeys.includes(c)) return; if (c === "KeyC") return look2(); if (c === "KeyF") return launch(); if (steerKeys.includes(c)) { keys.add(c); if (s.auto) { auto(false); say("Управление у вас"); } } else if (c === "Space") { if (game.mode !== "count") shift(); if (s.auto) auto(false); } else if (c === "KeyR") roll(); }
 function roll() { if (s.m > .9 && !s.roll) s.roll = (s.vu < 0 ? -1 : 1) * Math.PI * 2; }
-addEventListener("keydown", e => { if (e.ctrlKey || e.metaKey || e.altKey) return; if (!$("panel").hidden) return; if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault(); if (e.code === "Escape" && game.mode !== "free") return free(); press(e.code, e.repeat); }); addEventListener("keyup", e => keys.delete(e.code)); addEventListener("blur", () => keys.clear());
+for (const t of ["pointerdown", "keydown"]) addEventListener(t, wake, true);
+const SOUND = ["Звук: выкл", "Звук: без музыки", "Звук: всё"]; function mute(l) { volume(l); $("sound").textContent = SOUND[l]; } mute(S.level); $("sound").onclick = e => { mute((S.level + 2) % 3); e.currentTarget.blur(); };
+$("night").onclick = e => { game.night = 1 - game.night; e.currentTarget.textContent = game.night ? "День" : "Ночь"; e.currentTarget.blur(); };
+addEventListener("keydown", e => { if (e.ctrlKey || e.metaKey || e.altKey) return; if (!$("panel").hidden) return; if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault(); if (e.code === "KeyM" && !e.repeat) return mute((S.level + 2) % 3); if (e.code === "Escape" && game.mode !== "free") return free(); press(e.code, e.repeat); }); addEventListener("keyup", e => keys.delete(e.code)); addEventListener("blur", () => keys.clear());
 document.querySelectorAll("[data-key]").forEach(b => { const k = b.dataset.key; b.addEventListener("pointerdown", e => { b.setPointerCapture(e.pointerId); press(k); }); for (const t of ["pointerup", "pointercancel"]) b.addEventListener(t, () => keys.delete(k)); });
 document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { go(+b.dataset.go); b.blur(); }); $("shift").onclick = e => { press("Space"); e.currentTarget.blur(); }; $("view").onclick = e => { look2(); e.currentTarget.blur(); }; $("fire").onclick = e => { press("KeyF"); e.currentTarget.blur(); }; $("exit").onclick = $("ride").onclick = $("ride2").onclick = free; $("race").onclick = $("begin").onclick = $("again").onclick = e => { start(); e.currentTarget.blur(); };
 $("c").addEventListener("pointerdown", e => { $("c").setPointerCapture(e.pointerId); view.drag = [e.clientX, e.clientY]; }); $("c").addEventListener("pointermove", e => { if (!view.drag) return; view.yaw -= (e.clientX - view.drag[0]) * .008; view.pitch = clamp(view.pitch + (e.clientY - view.drag[1]) * .005, -.5, 1.2); view.drag = [e.clientX, e.clientY]; view.idle = 0; }); for (const t of ["pointerup", "pointercancel"]) $("c").addEventListener(t, () => { view.drag = null; });
@@ -176,13 +197,19 @@ function pilot() {   // the autopilot drives by the same ideal line as the rival
   const [lu, ly] = line(s.d + s.v * .45), u = s.to ? lu : 2.6 * Math.sin(s.d / 210); return { x: clamp((u - s.u) * .09 - s.vu * .05, -1, 1), y: s.to ? clamp((ly - (s.y - roadY(s.d))) * .1 - s.vy * .06, -1, 1) : 1, boost: s.boost ? s.n > .03 : s.n > .7 };
 }
 function boom(k) {   // a rocket has hit
-  const o = k.to, p = V(roadX(o.d) + o.u, o.y + .8, -o.d), v = -o.v * .7; if (o.d - s.d < 900 && o.d - s.d > -60) { for (let i = 0; i < 46; i++) { const a = Math.random() * 6.28, b = Math.random() * 2 - .6, c = 4 + 12 * Math.random(); puff(p, q2.set(Math.cos(a) * c, b * c, v + Math.sin(a) * c), i % 3 ? SPARK : FIRE, 1, .3 + Math.random() * .9, .35 + .5 * Math.random(), 1.5, 6); } for (let i = 0; i < 16; i++) puff(p, q2.set((Math.random() - .5) * 9, 2 + 6 * Math.random(), v * .8), SMOKE, .7, 1.5, 1.5, 4); }
+  const o = k.to, p = V(roadX(o.d) + o.u, o.y + .8, -o.d), v = -o.v * .7; if (o.d - s.d < 900 && o.d - s.d > -60) { for (let i = 0; i < 46; i++) { const a = Math.random() * 6.28, b = Math.random() * 2 - .6, c = 4 + 12 * Math.random(); puff(p, q2.set(Math.cos(a) * c, b * c, v + Math.sin(a) * c), i % 3 ? SPARK : FIRE, 1, .3 + Math.random() * .9, .35 + .5 * Math.random(), 1.5, 6); } for (let i = 0; i < 16; i++) puff(p, q2.set((Math.random() - .5) * 9, 2 + 6 * Math.random(), v * .8), SMOKE, .7, 1.5, 1.5, 4); G.uBoom.value.set(p.x, p.y + 1, p.z, 14); }
+  { const far = Math.abs(o.d - s.d), g = 1 / (1 + (far / 60) ** 2); play(far < 90 ? "boom" : "far", o === s ? 1 : Math.max(k.by === s ? .45 : 0, g), clamp((o.u - s.u) / 20, -.8, .8)); s.shake = Math.max(s.shake, o === s ? 1 : g * .7); if (o === s && navigator.userActivation?.hasBeenActive) navigator.vibrate?.(180); }
   if (o === s) { s.vy = 0; s.vu = (Math.random() < .5 ? -1 : 1) * 14; s.flash = calm ? 0 : 1; say("В вас попали"); } else if (k.by === s) say("Сбит: " + NAMES[o.i][0]);
+}
+let dusk = 0, thunder = 0;
+function weather(dt) {   // the second lap is run at night, away from the coast it rains
+  const goal = game.mode === "free" ? game.night : ss(START + LAP - 1500, START + LAP + 250, s.d); dusk = game.mode === "free" ? dusk + clamp(goal - dusk, -dt * .5, dt * .5) : goal; if (goal && game.mode !== "free" && s.d > START + LAP && !game.last) { game.last = true; say("Последний круг: ночь", 2200); play("go", .5); }
+  G.uNight.value = dusk; G.uRain.value = dusk * ss(.15, .85, 1 - zone(s.d)[0]); game.bolt = Math.max(0, game.bolt - dt * 3.2); if (!calm && G.uRain.value > .7 && (thunder -= dt) < 0) { thunder = 7 + 9 * Math.random(); game.bolt = 1; play("thunder", .55 + .4 * Math.random(), Math.random() - .5, .8 + .3 * Math.random(), .5 + Math.random()); }
 }
 const wpos = V(0, 0, 0), q1 = V(0, 0, 0), q2 = V(0, 0, 0), WHITE = new THREE.Color("#cdb7b0"), PALE = new THREE.Color("#e6dcd6"), SPARK = new THREE.Color(5, 2.2, .5), BLUE = new THREE.Color(1, 2.2, 5), FIRE = new THREE.Color(6, 1, .15), SMOKE = new THREE.Color("#2b2526");
 function simulate(dt) {
-  s.t += dt; game.t += game.mode === "free" ? 0 : dt; const hold = game.mode === "count", d0 = s.d; if (hold && game.t >= 0) { mode("race"); say("Вперёд!", 900); } const inp = s.auto ? pilot() : { x: (DOWN("ArrowRight") || DOWN("KeyD")) - (DOWN("ArrowLeft") || DOWN("KeyA")), y: (DOWN("ArrowUp") || DOWN("KeyW")) - (DOWN("ArrowDown") || DOWN("KeyS")), boost: DOWN("ShiftLeft") || DOWN("ShiftRight") }; if (s.stun > 0 && s.to) inp.x *= .4;
-  const jet = s.to, ry = roadY(s.d), before = s.v; engine(s, inp.y, inp.boost, s.nitro, dt); if (hold) { s.v = 0; s.boost = false; inp.x = 0; } s.nitro += (+s.boost - s.nitro) * Math.min(1, dt * 5); const sv = Math.max(s.v, 25);
+  s.t += dt; game.t += game.mode === "free" ? 0 : dt; const hold = game.mode === "count", d0 = s.d; if (hold && game.t >= 0) { mode("race"); say("Вперёд!", 900); play("go", .8); } const inp = s.auto ? pilot() : { x: (DOWN("ArrowRight") || DOWN("KeyD")) - (DOWN("ArrowLeft") || DOWN("KeyA")), y: (DOWN("ArrowUp") || DOWN("KeyW")) - (DOWN("ArrowDown") || DOWN("KeyS")), boost: DOWN("ShiftLeft") || DOWN("ShiftRight") }; if (s.stun > 0 && s.to) inp.x *= .4;
+  const jet = s.to, ry = roadY(s.d), before = s.v; { const k = hold || s.stun > 0 ? 0 : tow(s, all); s.tow += (k - s.tow) * Math.min(1, dt * 4); if (s.tow > .3) s.n = Math.min(1, s.n + dt * .05); } engine(s, inp.y, inp.boost, s.nitro, dt, 1 + .05 * s.tow); s.gas = inp.y; s.steer = inp.x; s.scrape = false; if (hold) { s.v = 0; s.boost = false; inp.x = 0; } s.nitro += (+s.boost - s.nitro) * Math.min(1, dt * 5); const sv = Math.max(s.v, 25);
   if (jet) {
     s.vu += (inp.x * 46 - s.vu) * Math.min(1, dt * 2.4); s.vy += (inp.y * 34 - s.vy) * Math.min(1, dt * 2.2);
     const c = corridor(s.d + s.v * .8); let floor = -1e9; for (const k of [0, .35, .8, 1.4]) floor = Math.max(floor, Math.max(0, height(s.u, s.d + s.v * k)) - k * 9); floor += 5 + 6 * s.m;
@@ -195,14 +222,14 @@ function simulate(dt) {
     else {
       s.vu -= slope(roadX, s.d) * 0; s.vy = 0; s.y = ry; const wall = 7.1;
       if (Math.abs(s.u) > wall) {
-        const right = s.u > 0; s.u = clamp(s.u, -wall, wall); s.hit += dt; s.v *= 1 - dt * .25; if (Math.random() < .7) puff(hero.localToWorld(q1.set(right ? 1 : -1, .6, .6)), q2.set(-Math.sign(s.u) * 3 * Math.random(), 2 + 3 * Math.random(), -s.v * .7), SPARK, 1, .16, .5, 0, 9);
-        if (right && zone(s.d)[0] > .8 && s.hit > .55 && s.v > 58) { s.crash = 1; s.air = true; s.vy = 9; s.vu = 26; say("Прорвали ограждение: в самолёт!"); shift(1); bits.forEach((b, i) => { b.t = 3; b.m.visible = true; b.m.position.copy(hero.position).add(q1.set(1 + Math.random(), .7, -2 + i * .6)); b.v.set(6 + 9 * Math.random(), 5 + 9 * Math.random(), -s.v * (.6 + .5 * Math.random())); }); s.hit = 0; }
+        const right = s.u > 0; s.u = clamp(s.u, -wall, wall); s.hit += dt; s.scrape = true; s.v *= 1 - dt * .25; if (Math.random() < .7) puff(hero.localToWorld(q1.set(right ? 1 : -1, .6, .6)), q2.set(-Math.sign(s.u) * 3 * Math.random(), 2 + 3 * Math.random(), -s.v * .7), SPARK, 1, .16, .5, 0, 9);
+        if (right && zone(s.d)[0] > .8 && s.hit > .55 && s.v > 58) { s.crash = 1; s.air = true; s.vy = 9; s.vu = 26; say("Прорвали ограждение: в самолёт!"); play("clash", 1); s.shake = .7; shift(1); bits.forEach((b, i) => { b.t = 3; b.m.visible = true; b.m.position.copy(hero.position).add(q1.set(1 + Math.random(), .7, -2 + i * .6)); b.v.set(6 + 9 * Math.random(), 5 + 9 * Math.random(), -s.v * (.6 + .5 * Math.random())); }); s.hit = 0; }
       } else s.hit = Math.max(0, s.hit - dt * 2);
     }
   }
   s.u += s.vu * dt; s.y += s.vy * dt; s.d += s.v * dt;
-  if (!jet && s.air && s.y <= roadY(s.d)) { s.y = roadY(s.d); s.air = false; s.vy = 0; for (let i = 0; i < 26; i++) puff(hero.localToWorld(q1.set((i % 2 ? 1 : -1) * .9, .1, 1.4)), q2.set((Math.random() - .5) * 9, 1 + 3 * Math.random(), -s.v * .8), WHITE, .3, .9, .9, 3); }
-  if (before < 195 && s.v >= 195 && jet) s.cone = 1; s.cone = Math.max(0, s.cone - dt * .9);
+  if (!jet && s.air && s.y <= roadY(s.d)) { s.y = roadY(s.d); s.air = false; s.vy = 0; play("land", .7); s.shake = Math.max(s.shake, .25); for (let i = 0; i < 26; i++) puff(hero.localToWorld(q1.set((i % 2 ? 1 : -1) * .9, .1, 1.4)), q2.set((Math.random() - .5) * 9, 1 + 3 * Math.random(), -s.v * .8), WHITE, .3, .9, .9, 3); }
+  if (before < 195 && s.v >= 195 && jet) { s.cone = 1; play("sonic", .75); } s.cone = Math.max(0, s.cone - dt * .9);
   s.m = clamp(s.m + Math.sign(s.to - s.m) * s.real / MORPH, Math.min(s.m, s.to), Math.max(s.m, s.to)); s.flash = Math.max(0, s.flash - dt * 2.2);
   if (s.roll) { const k = Math.sign(s.roll) * Math.min(Math.abs(s.roll), dt * 6.5); s.roll -= k; if (Math.abs(s.roll) < .01) s.roll = 0; }
   s.bank += ((jet ? s.vu / 46 * 1.05 : s.air ? s.vu * .02 : -s.vu * .006) - s.bank) * Math.min(1, dt * 6);
@@ -213,11 +240,14 @@ function simulate(dt) {
   const m = ss(.2, 1, s.m), pw = s.m > .5 ? .3 + .7 * s.nitro : s.nitro; flameMat.uniforms.uJet.value = m; flameMat.uniforms.uPow.value = pw; flames.forEach(f => { f.visible = pw > .02; f.position.set(f.userData.s * (.63 - .01 * m), .36 + .155 * m, 2.3 + .92 * m); const r = .085 + .1 * m; f.scale.set(r, r, (1.6 + 3.6 * m) * (.35 + .65 * pw)); });
   // spray and smoke behind the wheels
   if (!s.air && s.v > 15) for (let i = 0; i < 2; i++) puff(hero.localToWorld(q1.set((i ? 1 : -1) * (.85 + Math.random() * .2), .12, 1.7)), q2.set((Math.random() - .5) * 3, .8 + 1.6 * Math.random(), -s.v * (.5 + .2 * Math.random())), WHITE, .1 + .1 * Math.abs(inp.x), .35, .6, 1.7);
+  if (s.nitro > .6 && s.m < .5) puff(hero.localToWorld(q1.set((Math.random() < .5 ? -.63 : .63), .36, 2.6)), q2.set((Math.random() - .5) * 7, 1 + 3 * Math.random(), -s.v * .55), SPARK, 1, .11, .35, 0, 9);
   if (s.slow > .3 && !calm) for (let i = 0; i < 2; i++) puff(hero.localToWorld(q1.set((Math.random() - .5) * 3, .3 + Math.random() * .7, (Math.random() - .5) * 4)), q2.set((Math.random() - .5) * 6, Math.random() * 5, -s.v * .93), BLUE, 1, .1, .45, 0, 6);
   for (let i = 0; i < PN; i++) if (P.life[i] > 0) { P.life[i] -= dt; for (let k = 0; k < 3; k++) P.p[i * 3 + k] += P.v[i * 3 + k] * dt; P.v[i * 3 + 1] -= P.g[i] * dt; P.s[i] += P.grow[i] * dt; P.c[i * 4 + 3] = P.a[i] * Math.max(0, P.life[i] / P.max[i]); } for (const k of ["position", "aC", "aS"]) pg.attributes[k].needsUpdate = true;
   bits.forEach(b => { if (b.t > 0) { b.t -= dt; b.v.y -= 14 * dt; b.m.position.addScaledVector(b.v, dt); b.m.rotation.x += dt * 5; b.m.rotation.y += dt * 3; b.m.visible = b.t > 0; } });
   vapor.visible = s.cone > .02; vapor.material.uniforms.uA.value = Math.sin(s.cone * 3.14); vapor.scale.setScalar(.75 + (1 - s.cone) * .8); vapor.position.set(0, .5, .4 + (1 - s.cone) * 1.5);
-  const got = !hold && cross(s, d0); if (got && !got.ok && game.mode === "free") s.stun = 0; else if (got) { const q = gates[GATES.indexOf(got.g)]; if (got.ok) { q.done = q.at; s.flash = calm ? 0 : .3; } else say(got.g.air ? "Мимо кольца: нужен самолёт, штраф" : "Мимо арки: нужна машина на дороге, штраф", 2300); }
+  if (!hold && pad(s, d0)) { play("pad", .8); s.flash = calm ? 0 : .5; s.shake = Math.max(s.shake, .3); say("Ускоритель", 800); }
+  if (game.mode === "race") { const o = graze(s, all, dt); if (o) { play("pass", .8, o.u > s.u ? .6 : -.6); play("bonus", .35, 0, 1, .12); say("Впритирку: нитро +10%", 1000); } }
+  const got = !hold && cross(s, d0); if (got && !got.ok && game.mode === "free") s.stun = 0; else if (got) { const q = gates[GATES.indexOf(got.g)]; if (got.ok) { q.done = q.at; s.flash = calm ? 0 : .3; play("gate", .55, 0, got.g.air ? 1.12 : 1); if (game.mode === "race") { const b = bestTime(q.at); if (b !== null) game.split = [game.t - b, game.t]; } } else say(got.g.air ? "Мимо кольца: нужен самолёт, штраф" : "Мимо арки: нужна машина на дороге, штраф", 2300); if (!got.ok) play("miss", .8); }
   if (s.stun > 0 && Math.random() < .6) puff(hero.localToWorld(q1.set(0, .7, 1.5)), q2.set((Math.random() - .5) * 3, 2, -s.v * .8), SMOKE, .5, .8, .9, 2.5);
   for (const r of rivals) {
     if (!hold) drive(r, all, s, dt, s.t); const gap = r.d - s.d; if (game.mode === "free" && (gap < -300 || gap > 900)) Object.assign(r, racer(r.i), { d: s.d + (gap < 0 ? 420 : -70) + r.i * 6, v: s.v, to: s.to, m: s.m, y: s.y, u: s.to ? s.u : 0 });
@@ -226,7 +256,9 @@ function simulate(dt) {
     const pw = k > .5 ? .35 + .65 * (r.nitro || 0) : r.nitro || 0; r.fire.forEach(f => { f.visible = pw > .05 && gap < 500; f.position.set(f.userData.s * .63, .36 + .155 * k, 2.3 + .92 * k); f.scale.set(.085 + .1 * k, .085 + .1 * k, (1.6 + 3.6 * k) * pw); }); if (r.stun > 0 && gap < 500) puff(q1.copy(r.g.position), q2.set(0, 3, -r.v * .6), SMOKE, .5, 1, 1.1, 3);
     const near = Math.abs(gap) < 70; if (near !== r.near) { r.near = near; r.g.traverse(o => { if (o.isMesh && !r.fire.includes(o)) o.castShadow = near; if (near) o.layers.enable(1); else o.layers.disable(1); }); }
   }
-  if (!hold) { bump(all); if (game.mode === "race") shoot(all, s, rockets, dt, game.t, game.shots); fly(rockets, dt, boom, () => {}); }
+  if (!hold) { bump(all, (a, b) => { if ((a === s || b === s) && s.t - (s.knock || -9) > .7) { s.knock = s.t; play("clash", .5, (a === s ? b : a).u > s.u ? .6 : -.6, .9 + Math.random() * .3); s.shake = Math.max(s.shake, .25); } }); if (game.mode === "race") shoot(all, s, rockets, dt, game.t, game.shots); fly(rockets, dt, boom, () => {}); for (const k of rockets) if (!k.heard) { k.heard = true; play("rocket", k.by === s ? .8 : .7 / (1 + (Math.abs(k.d - s.d) / 50) ** 2), clamp((k.u - s.u) / 12, -.8, .8)); } }
+  if (game.mode === "race" && game.t >= shade.rec.length * .2) shade.rec.push([+s.d.toFixed(1), +s.u.toFixed(1), +s.y.toFixed(1), +s.m.toFixed(1)]);
+  s.shake = Math.max(0, s.shake - dt * 1.8); G.uBoom.value.w *= Math.exp(-dt * 5); weather(dt);
   shells.forEach((g, i) => { const k = rockets[i]; g.visible = !!k; if (!k) return; g.position.set(roadX(k.d) + k.u, k.y, -k.d); g.rotation.y = -Math.atan(slope(roadX, k.d)); if (Math.abs(k.d - s.d) < 600) puff(q1.copy(g.position), q2.set(0, .4, 0), PALE, .5, .35, .8, 1.3); });
   if (game.mode === "race" || game.mode === "done") for (const r of all) if (!r.done && r.d >= FINISH) { r.done = game.t; if (r === s) finish(); }
 }
@@ -237,7 +269,7 @@ function follow(dt) {
   const m = ss(0, 1, s.m), port = cam.aspect < .9 ? 1.18 : 1, sl = Math.sin(Math.PI * s.slow), side = Math.min(1, Math.abs(view.a)), dist = (6.6 + 4.6 * m + 1.1 * s.nitro) * port * (1 - .12 * sl), back = dist * Math.cos(view.p), up = (2.25 + 1.0 * m) * (1 - .55 * side) + dist * Math.sin(view.p), th = -Math.atan(slope(roadX, s.d) + s.vu / Math.max(s.v, 25) * (.5 - .2 * m)), a = th + sl * s.side * .28 + view.a;
   q1.set(hero.position.x + Math.sin(a) * back, hero.position.y + up - s.vy * .035 * m - sl * .4, hero.position.z + Math.cos(a) * back); q1.y = Math.max(q1.y, height(q1.x - roadX(-q1.z), -q1.z) + 1.1, zone(s.d)[0] > .5 || zone(s.d)[1] > .5 ? 1.2 : 0);
   if (!camPos.lengthSq()) camPos.copy(q1); camPos.z = q1.z; camPos.x += (q1.x - camPos.x) * Math.min(1, dt * ((s.air ? 5 : 9) + 14 * Math.max(sl, side))); camPos.y += (q1.y - camPos.y) * Math.min(1, dt * (s.air ? (s.to ? 6 + 22 * Math.max(sl, side) : 16) : 14)); cam.position.copy(camPos);
-  if (s.nitro > .5 && !calm) cam.position.add(q2.set((Math.random() - .5), (Math.random() - .5), 0).multiplyScalar(.035));
+  if (s.shake > .01 && !calm) cam.position.add(q2.set(Math.random() - .5, Math.random() - .5, 0).multiplyScalar(s.shake * .5)); if (s.nitro > .5 && !calm) cam.position.add(q2.set((Math.random() - .5), (Math.random() - .5), 0).multiplyScalar(.035));
   const fwd = 11 * Math.max(0, Math.cos(view.a)) * (1 - ss(0, 1, side)) * Math.cos(view.p); look.set(hero.position.x - Math.sin(th) * fwd, hero.position.y + (1.15 + .5 * m) * (1 - .4 * side) + slope(roadY, s.d) * fwd * (s.air ? 0 : 1), hero.position.z - Math.cos(th) * fwd); cam.up.set(0, 1, 0); cam.lookAt(look); cam.rotateZ(-s.bank * .22 * m * (1 - side));
   fov += ((cam.aspect < .9 ? 74 : 60) + 13 * s.nitro - fov) * Math.min(1, dt * 4); cam.fov = fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld();
 }
@@ -253,13 +285,13 @@ function reflect() {
 }
 // ---------- picture ----------
 const post = makePost(R), F = post.U;
-const force = new URLSearchParams(location.search).get("q"); let level = force ? +force : 1;   // 0 best … 4 lightest; adapts to the computer, down to 3
-function size() { const w = innerWidth, h = innerHeight, k = [Math.min(devicePixelRatio, 1.5), 1, .85, .7, .55][level] ; R.setPixelRatio(k); R.setSize(w, h, false); post.size(Math.round(w * k), Math.round(h * k)); mirrorOn = level < 4; rt.setSize(Math.round(w * k * .36), Math.round(h * k * .36)); cam.aspect = w / h; cam.updateProjectionMatrix(); dust.material.uniforms.uH.value = h * k; }
+const force = new URLSearchParams(location.search).get("q"); let level = force ? +force : 1;   // 0 best … 5 lightest; adapts to the computer, down to 4
+function size() { const w = innerWidth, h = innerHeight, k = [Math.min(devicePixelRatio, 1.5), 1, .85, .7, .6, .55][level] ; R.setPixelRatio(k); R.setSize(w, h, false); post.size(Math.round(w * k), Math.round(h * k)); mirrorOn = level < 5; rt.setSize(Math.round(w * k * .36), Math.round(h * k * .36)); cam.aspect = w / h; cam.updateProjectionMatrix(); dust.material.uniforms.uH.value = h * k; }
 addEventListener("resize", size); size();
 let envAt = -1e9;
-function refresh(now) { const w = zone(s.d); F.uExp.value = palette(w, scene, sun, hemi); M.pine.color.setScalar(1 - .45 * w[1]); const key = w[0] * 10 + w[2] * 100; if (now || Math.abs(key - envAt) > 1.2) { envAt = key; refreshEnv(); } }
+function refresh(now) { const w = zone(s.d); const fl = game.bolt > .75 || (game.bolt > .3 && game.bolt < .55) ? game.bolt : game.bolt * .3; F.uExp.value = palette(w, scene, sun, hemi, fl); M.pine.color.setScalar((1 - .45 * w[1]) * (1 - .3 * dusk)); M.neon.color.setScalar(.7 + 2.3 * dusk); const key = w[0] * 10 + w[2] * 100 + dusk * 30; if (now || Math.abs(key - envAt) > 1.2) { envAt = key; refreshEnv(); } }
 function trail() {
-  for (const t of trails) { const on = s.m > .97 ? clamp(Math.abs(s.vu) / 40 + s.nitro * .8 + .12, 0, 1) : 0; t.pts.unshift([hero.localToWorld(V(t.s * 3.4, .52, .9)), on]); if (t.pts.length > TN) t.pts.pop(); const p = t.g.attributes.position.array, a = t.g.attributes.aA.array; for (let i = 0; i < TN; i++) { const q = t.pts[Math.min(i, t.pts.length - 1)], w = .025 + i * .0022; p.set([q[0].x - w, q[0].y - w * .3, q[0].z, q[0].x + w, q[0].y + w * .3, q[0].z], i * 6); a[i * 2] = a[i * 2 + 1] = q[1] * .6 * (1 - i / TN) * (i < t.pts.length ? 1 : 0); } t.g.attributes.position.needsUpdate = t.g.attributes.aA.needsUpdate = true; }
+  for (const t of trails) { const jet = s.m > .97, on = jet ? clamp(Math.abs(s.vu) / 40 + s.nitro * .8 + .12, 0, 1) : s.m < .03 && !s.air ? s.nitro * .8 : 0; t.c.setRGB(...(s.m > .5 ? [1.05, .98, .92] : [3, .35, .2])); t.pts.unshift([hero.localToWorld(jet ? V(t.s * 3.4, .52, .9) : V(t.s * .8, .72, 2.1)), on]); if (t.pts.length > TN) t.pts.pop(); const p = t.g.attributes.position.array, a = t.g.attributes.aA.array; for (let i = 0; i < TN; i++) { const q = t.pts[Math.min(i, t.pts.length - 1)], w = .025 + i * .0022; p.set([q[0].x - w, q[0].y - w * .3, q[0].z, q[0].x + w, q[0].y + w * .3, q[0].z], i * 6); a[i * 2] = a[i * 2 + 1] = q[1] * .6 * (1 - i / TN) * (i < t.pts.length ? 1 : 0); } t.g.attributes.position.needsUpdate = t.g.attributes.aA.needsUpdate = true; }
 }
 let shown = -1;
 // ---------- map and signs ----------
@@ -270,29 +302,45 @@ GATES.forEach(g => { const [x, y] = spot(g.m); svg("circle", { cx: x, cy: y, r: 
 const dots = [...rivals, s].map(r => svg("circle", { r: r === s ? 6 : 3.6, class: r === s ? "me" : "", fill: r === s ? "#ff9a3c" : NAMES[r.i][1] }, $("dots")));
 const put = (id, t) => { const e = $(id); if (e.textContent !== t) e.textContent = t; };
 function hud() {
-  const o = order(all), p = o.indexOf(s), a = o[p - 1], { g, at } = next(s.d), n = Math.round((at - s.d) / 10) * 10, racing = game.mode === "race"; put("place", String(p + 1)); put("lap", `Круг ${clamp(Math.floor((s.d - START) / LAP) + 1, 1, LAPS)} из ${LAPS}`); put("time", clock(Math.max(0, game.t))); put("ahead", !racing ? "" : a ? `Впереди ${NAMES[a.i][0]}, ${((a.d - s.d) / Math.max(s.v, 40)).toFixed(1).replace(".", ",")} с` : "Вы первый");
+  const o = order(all), p = o.indexOf(s), a = o[p - 1], { g, at } = next(s.d), n = Math.round((at - s.d) / 10) * 10, racing = game.mode === "race"; put("place", String(p + 1)); put("lap", `Круг ${clamp(Math.floor((s.d - START) / LAP) + 1, 1, LAPS)} из ${LAPS}`); put("time", clock(Math.max(0, game.t))); put("ahead", !racing ? "" : game.split && game.t - game.split[1] < 3 ? `К рекорду ${game.split[0] < 0 ? "−" : "+"}${num(game.split[0])} с` : a ? `Впереди ${NAMES[a.i][0]}, ${((a.d - s.d) / Math.max(s.v, 40)).toFixed(1).replace(".", ",")} с` : "Вы первый");
   put("ammo", String(s.ammo)); put("ammo2", String(s.ammo)); $("fire").disabled = !s.ammo; $("fuel").style.transform = `scaleX(${s.n.toFixed(3)})`; $("sign").className = "sign racing " + (g.air ? "sky" : "road") + (+g.air === s.to ? "" : " wrong"); put("sign", `${g.air ? "Кольцо: самолёт" : "Арка: машина"}, ${n} м`);
   [...rivals, s].forEach((r, i) => { const [x, y] = spot(r.d); dots[i].setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`); }); const danger = rockets.some(k => k.to === s); $("alarm").classList.toggle("on", danger); if (danger) put("alarm", s.m > .9 ? "Ракета сзади! Бочка: R" : "Ракета сзади! Резко в сторону");
-  if (game.mode === "count") { const c = Math.ceil(-game.t); if (c !== game.count && c > 0 && c < 4) { game.count = c; say(String(c), 800); } } if (game.mode === "done" && draw.n % 30 === 0) results();
+  if (game.mode === "count") { const c = Math.ceil(-game.t); if (c !== game.count && c > 0 && c < 4) { game.count = c; say(String(c), 800); play("beep", .7); } } if (game.mode === "done" && draw.n % 30 === 0) results();
 }
 function aim() { const t = game.mode === "done" || game.mode === "count" || !s.ammo || s.stun > 0 ? null : lock(s, all), e = $("aim"); if (t) { q1.copy(t.g.position); q1.y += .9; const far = q1.distanceTo(cam.position); q1.project(cam); if (q1.z < 1 && Math.abs(q1.x) < 1 && Math.abs(q1.y) < 1) { const w = clamp(2600 / far, 26, 120); e.style.cssText = `transform: translate(${((q1.x * .5 + .5) * innerWidth - w / 2).toFixed(1)}px, ${((.5 - q1.y * .5) * innerHeight - w / 2).toFixed(1)}px); width: ${w.toFixed(0)}px; height: ${w.toFixed(0)}px; opacity: 1`; return; } } e.style.opacity = 0; }
+const project = (p, y) => { q1.set(p.x, p.y + y, p.z); const far = q1.distanceTo(cam.position); q1.project(cam); return q1.z < 1 && Math.abs(q1.x) < .95 && Math.abs(q1.y) < .95 ? [(q1.x * .5 + .5) * innerWidth, (.5 - q1.y * .5) * innerHeight, far] : null; };
+function label() {   // names above the three nearest racers ahead
+  const l = game.mode === "race" ? rivals.filter(r => r.g.visible && r.d - s.d > 4 && r.d - s.d < 170).sort((a, b) => a.d - b.d).slice(0, 3) : []; const seen = []; tags.forEach((e, i) => { const r = l[i], p = r && project(r.g.position, 2.1 + .6 * r.m); if (p && !seen.some(q => Math.abs(q[0] - p[0]) < 100 && Math.abs(q[1] - p[1]) < 28)) seen.push(p); else { e.style.opacity = 0; return; } if (e.who !== r.i) { e.who = r.i; e.lastChild.textContent = NAMES[r.i][0]; e.firstChild.style.background = NAMES[r.i][1]; } e.style.transform = `translate(-50%, -100%) translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px)`; e.style.opacity = clamp(1.3 - p[2] / 150, .25, 1).toFixed(2); });
+}
+function lights() {   // headlights, beams, rain and the ghost
+  const n = G.uNight.value; G.uHead.value.set(hero.position.x, hero.position.y + .7, hero.position.z, n * 3.2); G.uHeadD.value.set(0, s.to ? -.12 : -.05, -1).normalize().applyQuaternion(hero.quaternion); rain.visible = G.uRain.value > .02; rain.material.uniforms.uV.value = s.v;
+  beam.visible = n > .02; if (beam.visible) { all.forEach((r, i) => { const o = r === s ? hero : r.g; tmp.position.copy(o.position); tmp.rotation.copy(o.rotation); tmp.scale.setScalar(o.visible ? 1 : 0); tmp.updateMatrix(); q1.set(0, .62, -2.1).applyMatrix4(tmp.matrix); tmp.position.copy(q1); if (o.visible) tmp.scale.set(4.2, 4.2, 30); tmp.updateMatrix(); beam.setMatrixAt(i, tmp.matrix); }); beam.instanceMatrix.needsUpdate = true; }
+  const b = game.mode === "race" ? bestAt(game.t) : null, gap = b ? b[0] - s.d : 0; shade.g.visible = !!b && gap > -30 && gap < 500; if (shade.g.visible) { shade.g.position.set(roadX(b[0]) + b[1], b[2] + .03, -b[0]); shade.g.rotation.set(0, -Math.atan(slope(roadX, b[0])), 0); shade.sets[0].visible = b[3] < .5; shade.sets[1].visible = b[3] >= .5; shade.m.uniforms.uA.value = ss(3, 14, Math.hypot(gap, b[1] - s.u, b[2] - s.y)) * .9; }
+}
+function listen(dt) {   // tells the sound module what is going on
+  const near = rivals.filter(r => Math.abs(r.d - s.d) < 130).sort((a, b) => Math.abs(a.d - s.d) - Math.abs(b.d - s.d)).slice(0, 3).map(r => ({ gap: r.d - s.d, side: r.u - s.u, v: r.v, m: r.m })), k = rockets.find(k => k.to === s), menu = !$("panel").hidden;
+  hear(dt, { v: s.v, m: s.m, nitro: s.nitro, gas: s.stun > 0 ? 0 : clamp(s.gas ?? 0, 0, 1), air: s.air, steer: s.steer || 0, scrape: s.scrape, rain: G.uRain.value, near, danger: k ? clamp(1 - (s.d - k.d) / 260, .05, 1) : 0, tow: s.tow, slow: game.slowmo > 0, mode: game.mode, menu, hot: game.mode === "race" && (s.d > FINISH - LAP * .5 || order(all).indexOf(s) < 3) });
+}
 draw.n = 0;
 function draw(dt) {
   R.info.reset();
-  G.uTime.value += dt; stream(s.d); refresh(); placeGates(); follow(dt); if (dt) trail(); sky.position.copy(cam.position); water.position.set(cam.position.x, 0, cam.position.z - 1500);
+  G.uTime.value += dt; stream(s.d); refresh(); placeGates(); follow(dt); lights(); label(); if (dt) trail(); sky.position.copy(cam.position); water.position.set(cam.position.x, 0, cam.position.z - 1500);
   sun.target.position.set(hero.position.x, hero.position.y, hero.position.z - 26); sun.position.copy(sun.target.position).addScaledVector(G.uSunDir.value, 210); sun.target.updateMatrixWorld();
   R.shadowMap.needsUpdate = true; reflect(); q1.copy(G.uSunDir.value).multiplyScalar(4000).add(cam.position).project(cam); const vis = clamp(1.6 - Math.hypot(q1.x, q1.y) * .55, 0, 1); F.uSun2.value.set(q1.x * .5 + .5, q1.y * .5 + .5, q1.z < 1 ? vis : 0);
   q1.copy(hero.position); q1.y += .7; q1.project(cam); F.uFocus.value.set(q1.x * .5 + .5, q1.y * .5 + .5, (1.5 + 2.2 * s.m) / (2 * cam.position.distanceTo(hero.position) * Math.tan(cam.fov * .00873)) * 1.15); F.uBlur.value = calm ? 0 : (.045 + .13 * s.nitro) * (1 - Math.min(1, Math.abs(view.a)) * .75) * Math.min(1, s.v / 60); F.uFlash.value = s.flash * .22; F.uSeed.value = G.uTime.value % 7; aim(); post.render(scene, cam);
   const sp = Math.round(s.v * 3.6); if (Math.abs(sp - shown) > 1) { shown = sp; $("speed").textContent = sp; } if (++draw.n % 5 === 0) hud(); const z = zone(s.d), zi = z.indexOf(Math.max(...z)); if (draw.z !== zi) { draw.z = zi; document.querySelectorAll("[data-go]").forEach((b, i) => b.setAttribute("aria-current", i === zi)); }
 }
-function step(real) { s.slow = Math.max(0, s.slow - real / MORPH); s.real = real / 2; const dt = real; for (let i = 0; i < 2; i++) simulate(dt / 2); return dt; }
-document.querySelectorAll(".total").forEach(e => { e.textContent = all.length; }); mode("free"); go(0); step(.016); draw(.016); hud(); $("msg").classList.add("off"); $("panel").hidden = false; $("begin").focus({ preventScroll: true });
+function step(real) { if (game.slowmo > 0) { game.slowmo -= real; real *= .3; } s.slow = Math.max(0, s.slow - real / MORPH); s.real = real / 2; const dt = real; for (let i = 0; i < 2; i++) simulate(dt / 2); return dt; }
+document.querySelectorAll(".total").forEach(e => { e.textContent = all.length; }); mode("free");
+{ const all3 = [2, 22, 36].map(build); [rain, beam, shade.g].forEach(o => o.visible = true); await R.compileAsync(scene, cam); all3.forEach(g => { scene.remove(g); g.userData.free(); }); [rain, beam, shade.g].forEach(o => o.visible = false); }   // prepares the graphics of all three places now, so that the race does not stutter later
+go(0); step(.016); draw(.016); hud(); $("msg").classList.add("off"); $("panel").hidden = false; $("begin").focus({ preventScroll: true });
+prepare();
 let last = performance.now(), gaps = [];
 function frame(t) {   // the middle one of 60 gaps between frames decides about the resolution; only while the page is in front, browsers slow down pages in the background
-  const real = Math.min(.05, Math.max(0, t - last) / 1000), gap = t - last; last = t; if (!window.__hold) draw(step(real));
-  if (document.hasFocus() && gap < 200) gaps.push(gap); if (gaps.length > 60) { frame.ms = gaps.sort((a, b) => a - b)[30]; gaps = []; if (!force && frame.ms > 27 && level < 3) { level++; size(); } }
+  const real = Math.min(.05, Math.max(0, t - last) / 1000), gap = t - last; last = t; if (!window.__hold) { draw(step(real)); listen(real); }
+  if (document.hasFocus() && gap < 200) gaps.push(gap); if (gaps.length > 60) { frame.ms = gaps.sort((a, b) => a - b)[30]; gaps = []; if (!force && frame.ms > 27 && level < 4) { level++; size(); } }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 // for checks in the browser console: __hold = true freezes the picture, step() and draw() move it by hand
-window.__game = { s, all, game, rockets, view, start, free, press, keys, launch, cam, step, draw, go, shift, auto, info: () => ({ level, ms: frame.ms, calls: R.info.render.calls, tris: R.info.render.triangles }) };
+window.__game = { s, all, game, rockets, S, play, shade, hud, listen, view, start, free, press, keys, launch, cam, step, draw, go, shift, auto, info: () => ({ level, ms: frame.ms, calls: R.info.render.calls, tris: R.info.render.triangles }) };

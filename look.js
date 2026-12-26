@@ -14,18 +14,23 @@ export const G = {
   uN: { value: noiseTexture() }, uTime: { value: 0 }, uSunDir: { value: new THREE.Vector3(-.2, .17, -1).normalize() }, uFogSun: { value: C(0) },
   uTop: { value: C(0) }, uMid: { value: C(0) }, uHor: { value: C(0) }, uSunCol: { value: C(0) }, uCloudA: { value: C(0) }, uCloudB: { value: C(0) }, uFuji: { value: 1 },
   uRefl: { value: null }, uReflM: { value: new THREE.Matrix4() }, uReflOn: { value: 1 }, uGrass: { value: C(0) }, uRock: { value: C(0) }, uDeep: { value: C(0) },
+  uNight: { value: 0 }, uRain: { value: 0 }, uHead: { value: new THREE.Vector4() }, uHeadD: { value: new THREE.Vector3(0, 0, -1) }, uBoom: { value: new THREE.Vector4() },   // headlights: place and strength, direction; light of an explosion
 };
-// three palettes: sunset coast, golden valley, city at dusk
+// three palettes: sunset coast, golden valley, city at dusk, then the same places at night
 const PAL = [
   { top: "#5b5f9c", mid: "#e58fa8", hor: "#ffc27a", sun: "#ffb45e", sunI: 3.4, ca: "#b56f92", cb: "#ffd79a", fog: "#d99a8c", fs: "#ffc583", fd: .00048, hemi: .75, grass: "#4b4a22", rock: "#7a5a48", deep: "#1d2c40", el: .2, fuji: 1, exp: .95 },
   { top: "#3f6ea8", mid: "#9dbfd8", hor: "#ffe2a8", sun: "#ffd792", sunI: 3.8, ca: "#8fa3b8", cb: "#fff0cf", fog: "#9db3c4", fs: "#ffdf9e", fd: .00046, hemi: .8, grass: "#5f7a2a", rock: "#6d6a66", deep: "#0f3440", el: .3, fuji: 0, exp: .95 },
   { top: "#3a3768", mid: "#a0668e", hor: "#ff9a63", sun: "#ff9152", sunI: 2.1, ca: "#5c4674", cb: "#ff9f7c", fog: "#7d5872", fs: "#ff9a68", fd: .0009, hemi: .55, grass: "#3a3c30", rock: "#4e4a52", deep: "#151a30", el: .13, fuji: 0, exp: 1.12 },
+  { top: "#050a22", mid: "#132a63", hor: "#3d5a9c", sun: "#b9ceff", sunI: 1.15, ca: "#0e1734", cb: "#4c64a4", fog: "#1a2b58", fs: "#4d6bb0", fd: .0005, hemi: .75, grass: "#4b4a32", rock: "#6a5f60", deep: "#071022", el: .34, fuji: 1, exp: 1.25 },
+  { top: "#04101c", mid: "#0f3a4c", hor: "#2f7a80", sun: "#a8dcff", sunI: .85, ca: "#0b1c2a", cb: "#2f5c6c", fog: "#123340", fs: "#2f6a78", fd: .0007, hemi: .7, grass: "#4c6236", rock: "#626668", deep: "#051820", el: .36, fuji: 0, exp: 1.3 },
+  { top: "#0b0620", mid: "#3a1457", hor: "#b03a7c", sun: "#e39cff", sunI: .5, ca: "#1c0f38", cb: "#7a2f74", fog: "#331648", fs: "#a03a80", fd: .0011, hemi: .55, grass: "#3a3c38", rock: "#4e4a58", deep: "#120a26", el: .3, fuji: 0, exp: 1.25 },
 ].map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, typeof v === "string" ? C(v) : v])));
-export function palette(w, scene, sun, hemi) {
+export function palette(day, scene, sun, hemi, bolt = 0) {   // bolt: lightning 0…1
+  const nn = G.uNight.value, w = [...day.map(x => x * (1 - nn)), ...day.map(x => x * nn)];
   const mix = (t, k) => { t.setRGB(0, 0, 0); PAL.forEach((p, i) => { t.r += p[k].r * w[i]; t.g += p[k].g * w[i]; t.b += p[k].b * w[i]; }); return t; }, num = k => PAL.reduce((s, p, i) => s + p[k] * w[i], 0);
   mix(G.uTop.value, "top"); mix(G.uMid.value, "mid"); mix(G.uHor.value, "hor"); mix(G.uSunCol.value, "sun"); mix(G.uCloudA.value, "ca"); mix(G.uCloudB.value, "cb"); mix(G.uFogSun.value, "fs"); mix(G.uGrass.value, "grass"); mix(G.uRock.value, "rock"); mix(G.uDeep.value, "deep");
   mix(scene.fog.color, "fog"); scene.fog.density = num("fd"); G.uFuji.value = num("fuji"); G.uSunDir.value.set(-.2, num("el"), -1).normalize();
-  sun.color.copy(G.uSunCol.value); sun.intensity = num("sunI"); hemi.color.copy(G.uMid.value); hemi.groundColor.copy(scene.fog.color).multiplyScalar(.45); hemi.intensity = num("hemi"); return num("exp");
+  sun.color.copy(G.uSunCol.value); sun.intensity = num("sunI"); hemi.color.copy(G.uMid.value); hemi.groundColor.copy(scene.fog.color).multiplyScalar(.45); hemi.intensity = num("hemi") * (1 + bolt * 5); if (bolt) for (const k of ["uMid", "uHor", "uCloudA", "uCloudB"]) G[k].value.multiplyScalar(1 + bolt * 2.5); return num("exp");
 }
 
 export const SKY = /* glsl */`
@@ -46,14 +51,15 @@ vec3 sky(vec3 d, float disc) {
 }`;
 export const skyMaterial = () => new THREE.ShaderMaterial({ uniforms: G, side: THREE.BackSide, depthWrite: false, fog: false,
   vertexShader: `varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); gl_Position.z = gl_Position.w * .99999; }`,
-  fragmentShader: SKY + `varying vec3 vD; void main(){ gl_FragColor = vec4(sky(normalize(vD), 1.), 1.); }` });
+  fragmentShader: SKY + `varying vec3 vD; uniform float uNight; void main(){ vec3 d = normalize(vD), c = sky(d, 1.); if (uNight > .01 && d.y > .02) { vec3 q = d * 170., i = floor(q), f = fract(q) - .5; float r = fract(sin(dot(i, vec3(12.99, 78.23, 37.72))) * 43758.5); c += uNight * step(.985, r) * smoothstep(.34, .05, length(f)) * vec3(.8, .9, 1.) * (r - .98) * 90. * smoothstep(.02, .3, d.y) * max(0., 1. - dot(c, vec3(1.6))); } gl_FragColor = vec4(c, 1.); }` });
 
 // Fog that glows towards the sun and thins out with height; replaces the stock three.js fog in every material
 Object.assign(THREE.ShaderChunk, {
   fog_pars_vertex: `#ifdef USE_FOG\n varying vec3 vFogW;\n#endif`,
   fog_vertex: `#ifdef USE_FOG\n vFogW = (vec4(mvPosition.xyz, 0.) * viewMatrix).xyz;\n#endif`,
-  fog_pars_fragment: `#ifdef USE_FOG\n uniform vec3 fogColor; uniform float fogDensity; varying vec3 vFogW; uniform vec3 uFogSun;\n#ifndef HAS_SUN\n uniform vec3 uSunDir;\n#endif\n#endif`,
-  fog_fragment: `#ifdef USE_FOG\n float fD = length(vFogW), fN = max(0., fD - 30.); float fH = exp(-max(0., cameraPosition.y + vFogW.y * .6) * .0042); float fF = 1. - exp(-fN * fogDensity * (.4 + 1.15 * fH));
+  fog_pars_fragment: `#ifdef USE_FOG\n uniform vec3 fogColor; uniform float fogDensity; varying vec3 vFogW; uniform vec3 uFogSun;\n#ifndef HAS_SUN\n uniform vec3 uSunDir;\n#endif\n#ifndef NO_BEAM\n uniform vec4 uHead, uBoom; uniform vec3 uHeadD;
+    vec3 beams(vec3 w) { vec3 v = w - uHead.xyz, q = w - uBoom.xyz; float L = length(v), c = dot(v / max(L, .01), uHeadD); return vec3(1., .92, .78) * uHead.w * smoothstep(.9, .992, c) / (1. + L * L * .0011) + vec3(1., .5, .2) * uBoom.w / (1. + dot(q, q) * .012); }\n#endif\n#endif`,
+  fog_fragment: `#ifdef USE_FOG\n#ifndef NO_BEAM\n if (uHead.w + uBoom.w > .01) gl_FragColor.rgb += min(diffuseColor.rgb, vec3(1.)) * beams(cameraPosition + vFogW);\n#endif\n float fD = length(vFogW), fN = max(0., fD - 30.); float fH = exp(-max(0., cameraPosition.y + vFogW.y * .6) * .0042); float fF = 1. - exp(-fN * fogDensity * (.4 + 1.15 * fH));
     gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(fogColor, uFogSun, pow(max(dot(vFogW / max(fD, .001), uSunDir), 0.), 7.)), fF);\n#endif`,
 });
 /** connect a stock material to the shared uniforms; `edit(shader)` may change its code */
@@ -75,17 +81,17 @@ export const terrainMaterial = () => patch(new THREE.MeshStandardMaterial({ roug
 
 export const roadMaterial = () => patch(new THREE.MeshStandardMaterial({ roughness: .8 }), s => {
   rep(s, "vertexShader", "#include <common>", "#include <common>\nattribute vec3 aR; varying vec3 vR; varying vec4 vRef; uniform mat4 uReflM;"); rep(s, "vertexShader", "#include <begin_vertex>", "#include <begin_vertex>\nvR = aR; vRef = uReflM * modelMatrix * vec4(position, 1.);");
-  rep(s, "fragmentShader", "#include <common>", "#include <common>\nuniform sampler2D uN, uRefl; uniform float uReflOn; varying vec3 vR; varying vec4 vRef;");
+  rep(s, "fragmentShader", "#include <common>", "#include <common>\nuniform sampler2D uN, uRefl; uniform float uReflOn, uRain, uTime; varying vec3 vR; varying vec4 vRef;");
   rep(s, "fragmentShader", "#include <map_fragment>", `
     vec4 a = texture2D(uN, vR.xy / 50.), b = texture2D(uN, vR.xy / 6.25), g = texture2D(uN, vR.xy / 1.5625); float au = abs(vR.x), aa = .02 + fwidth(vR.x);
-    float wet = smoothstep(.36, .62, a.r * .75 + a.g * .25), puddle = smoothstep(.56, .64, a.r * .7 + a.g * .3); wet = max(wet, .3 + vR.z * .5);
+    float wet = smoothstep(.36, .62, a.r * .75 + a.g * .25), puddle = smoothstep(.56, .64, a.r * .7 + a.g * .3); wet = max(wet, max(.3 + vR.z * .5, uRain * .95)); puddle = max(puddle, uRain * smoothstep(.44, .58, a.r * .7 + a.g * .3));
     vec3 col = vec3(.052, .05, .054) * (.55 + .7 * b.g + .5 * g.b); col *= mix(1., .45, wet); col = mix(col, col * .55, smoothstep(.62, .5, abs(b.r - .5) * 14.) * .5 * (1. - vR.z));
     float edge = smoothstep(aa, 0., abs(au - 6.6) - .08), mid = smoothstep(aa, 0., abs(au - .17) - .07) * (1. - vR.z) + vR.z * smoothstep(aa, 0., au - .1) * step(.45, fract(vR.y / 8.)), wear = smoothstep(.3, .55, g.g * .5 + b.g * .5);
     float cross_ = vR.z * step(abs(mod(vR.y, 100.) - 10.), 2.) * step(.5, fract(vR.x / 1.4)) * step(au, 6.6);
     col = mix(col, vec3(.62), max(edge, cross_) * wear * .8); col = mix(col, vec3(.85, .47, .06), mid * (.55 + .45 * wear));
     float walk = smoothstep(8., 8.06, au); col = mix(col, vec3(.13, .125, .13) * (.7 + .5 * b.g), walk); wet *= 1. - walk * .5; diffuseColor.rgb = col;`);
   rep(s, "fragmentShader", "#include <roughnessmap_fragment>", "float roughnessFactor = mix(.86, .2, wet); roughnessFactor = mix(roughnessFactor, .05, puddle);");
-  rep(s, "fragmentShader", "#include <normal_fragment_maps>", "#include <normal_fragment_maps>\n vec2 rip = (vec2(g.g, b.b) - .5) * mix(.16, .012, puddle); normal = normalize(normal + (viewMatrix * vec4(rip.x, 0., rip.y, 0.)).xyz * exp(-length(vViewPosition) * .03));");
+  rep(s, "fragmentShader", "#include <normal_fragment_maps>", "#include <normal_fragment_maps>\n vec2 rip = (vec2(g.g, b.b) - .5) * mix(.16, .012, puddle); if (uRain > .02) { vec2 dp = vR.xy * 1.6, di = floor(dp), df = fract(dp) - .5; float dh = fract(sin(dot(di, vec2(12.9, 78.2))) * 43758.5), dt = fract(uTime * 1.7 + dh), dl = length(df); rip += df / max(dl, .05) * sin((dl - dt * .5) * 46.) * smoothstep(.12, 0., abs(dl - dt * .5)) * (1. - dt) * .16 * uRain; } normal = normalize(normal + (viewMatrix * vec4(rip.x, 0., rip.y, 0.)).xyz * exp(-length(vViewPosition) * .03));");
   rep(s, "fragmentShader", "#include <opaque_fragment>", `
     vec2 lp = vec2(au - 8.6, mod(vR.y + 12.5, 25.) - 12.5); outgoingLight += vR.z * diffuseColor.rgb * vec3(1., .62, .3) * 9. / (1. + dot(lp, lp) * .09);
     if (uReflOn > .5) { vec2 ruv = vRef.xy / vRef.w; float bl = mix(.014, .0015, puddle); vec2 o = rip * .35; vec3 rf = vec3(0.); for (int i = 0; i < 4; i++) rf += min(texture2D(uRefl, ruv + o + vec2(.3, 1.) * bl * (float(i) - 1.5)).rgb, vec3(6.)); rf *= .25;
@@ -95,12 +101,20 @@ export const roadMaterial = () => patch(new THREE.MeshStandardMaterial({ roughne
 
 export const waterMaterial = () => new THREE.ShaderMaterial({ uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), ...G }, fog: true,
   vertexShader: `varying vec3 vP;\n#include <fog_pars_vertex>\nvoid main(){ vec4 w = modelMatrix * vec4(position, 1.); vP = w.xyz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;\n#include <fog_vertex>\n}`,
-  fragmentShader: `#define HAS_SUN\n` + SKY + `uniform vec3 uDeep; varying vec3 vP;\n#include <fog_pars_fragment>\nvoid main(){
+  fragmentShader: `#define HAS_SUN\n#define NO_BEAM\n` + SKY + `uniform vec3 uDeep; varying vec3 vP;\n#include <fog_pars_fragment>\nvoid main(){
     vec3 V = cameraPosition - vP; float D = length(V); V /= D; vec2 p = vP.xz; float t = uTime;
     vec2 n = (texture2D(uN, p * .009 + t * .004).rg + texture2D(uN, p * .031 - t * .011).gr + texture2D(uN, p * .11 + vec2(t * .03, -t * .02)).bg * .7) / 2.7 - .5; vec3 N = normalize(vec3(n.x, 1. / (1. + 160. / D) + .6, n.y));
     float f = .03 + .97 * pow(1. - max(dot(N, V), 0.), 5.); vec3 R = reflect(-V, N); R.y = abs(R.y) + .01; vec3 c = mix(uDeep * .5, sky(normalize(R), 0.), clamp(f, 0., .85));
     c += uSunCol * pow(max(dot(normalize(R), uSunDir), 0.), 420.) * 4.; gl_FragColor = vec4(c, 1.);\n#include <fog_fragment>\n}` });
 
+// neon signs: one picture with eight words, every sign shows one column of it
+export const WORDS = ["КАФЕ", "НЕОН", "ОТЕЛЬ", "БАР", "КИНО", "АРКАДА", "НИТРО", "ГОНКИ"];
+export function neonMaterial() {
+  const c = document.createElement("canvas"), x = c.getContext("2d"); c.width = 1024; c.height = 768; x.textAlign = "center"; x.textBaseline = "middle"; const col = ["#ff3d9a", "#34e6ff", "#ffb02e", "#9d6bff", "#38ffb0", "#ff5a3c", "#4aa8ff", "#ffe14a"];
+  WORDS.forEach((w, i) => { const X = i * 128; x.fillStyle = "#0b0812"; x.fillRect(X, 0, 128, 768); x.strokeStyle = x.fillStyle = col[i]; x.lineWidth = 7; x.beginPath(); x.roundRect(X + 10, 12, 108, 744, 20); x.stroke(); const step = Math.min(150, 690 / w.length); x.font = `800 ${Math.min(108, step * .92) | 0}px Onest, sans-serif`; [...w].forEach((ch, k) => x.fillText(ch, X + 64, 384 + (k - (w.length - 1) / 2) * step)); });
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return patch(new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide }), s => { rep(s, "vertexShader", "#include <common>", "#include <common>\nattribute float aS;"); rep(s, "vertexShader", "#include <uv_vertex>", "#include <uv_vertex>\nvMapUv = vec2((uv.x + aS) / 8., uv.y);"); }, "neon");
+}
 // Evening buildings: a ray is traced into a little box behind every window, so rooms have depth
 export const cityMaterial = round => patch(new THREE.MeshStandardMaterial({ color: "#5b5560", roughness: .55, metalness: .15 }), s => {
   rep(s, "vertexShader", "#include <common>", "#include <common>\nattribute float aS; varying vec3 vL, vNn, vE; varying float vS;"); rep(s, "vertexShader", "#include <begin_vertex>", `#include <begin_vertex>
