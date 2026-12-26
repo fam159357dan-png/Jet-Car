@@ -1,0 +1,5 @@
+{
+  "name": "jet-car",
+  "compatibility_date": "2026-12-26",
+  "assets": { "directory": ".", "not_found_handling": "404-page" }
+}
