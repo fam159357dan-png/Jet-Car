@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { LAP, BRIDGES, RIDGE, clamp, ss, mod, rnd, noise, fbm, zone, roadX, roadY, slope, height, corridor } from "./world.js";
+import { LAP, BRIDGES, clamp, ss, mod, rnd, noise, fbm, zone, roadX, roadY, slope, height, corridor } from "./world.js";
+import { LAPS, START, FINISH, GATES, RING, STUN, MORPH, AMMO, next, line, racer, grid, engine, cross, order, drive, bump, lock, fire, fly, shoot } from "./race.js";
 import { G, palette, patch, skyMaterial, terrainMaterial, roadMaterial, waterMaterial, cityMaterial, makePost } from "./look.js";
 
 const $ = id => document.getElementById(id), V = (x, y, z) => new THREE.Vector3(x, y, z), calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -89,23 +90,48 @@ function stream(d, all) {
 const gltf = await new GLTFLoader().loadAsync("assets/vehicle.glb"), hero = both(new THREE.Group()), model = gltf.scene, mixer = new THREE.AnimationMixer(model), clip = new THREE.AnimationClip("shift", -1, gltf.animations.flatMap(a => a.tracks)), act = mixer.clipAction(clip); act.play(); hero.add(model); hero.rotation.order = "YXZ"; scene.add(hero);
 const wheels = []; model.traverse(o => { if (o.name.startsWith("Spin")) { o.rotation.order = "YXZ"; wheels.push(o); } if (o.isMesh) { patch(o.material); o.castShadow = true; o.material.envMapIntensity = .95; if (o.material.name === "Paint") o.material.emissive.setRGB(0, .012, .11); } }); both(hero);
 const pose = m => { mixer.setTime(clamp(m, 0, .9999) * clip.duration); };
-const lite = ["LiteCar", "LiteJet"].map(n => { const o = model.getObjectByName(n); o.removeFromParent(); return o; });
+// light copies for the rivals and the mirror: nine materials baked into three (paint, body, lamps), so that twelve racers cost few draw calls
+const bodyMat = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .38, metalness: .35 })), lampMat = patch(new THREE.MeshBasicMaterial({ vertexColors: true })); let rivalPaint;
+const lite = ["LiteCar", "LiteJet"].map(n => {
+  const o = model.getObjectByName(n), sets = [[], [], []], g = new THREE.Group(); o.removeFromParent(); o.updateMatrixWorld(true);
+  o.traverse(e => { if (!e.isMesh) return; const m = e.material, k = m.name === "Paint" ? 0 : m.name.startsWith("Light") ? 2 : 1, q = e.geometry.clone().applyMatrix4(e.matrixWorld), c = k === 2 ? m.emissive.clone().multiplyScalar(m.emissiveIntensity) : m.color; if (!k) rivalPaint = m; for (const a of Object.keys(q.attributes)) if (a !== "position" && a !== "normal") q.deleteAttribute(a); const n = q.attributes.position.count, f = new Float32Array(n * 3); for (let i = 0; i < n; i++) f.set([c.r, c.g, c.b], i * 3); if (k) q.setAttribute("color", new THREE.BufferAttribute(f, 3)); sets[k].push(q); });
+  sets.forEach((l, k) => { if (l.length) { const m = new THREE.Mesh(mergeGeometries(l), [rivalPaint, bodyMat, lampMat][k]); m.castShadow = k < 2; g.add(m); } }); return g;
+});
 const flameGeo = new THREE.CylinderGeometry(1, .12, 1, 20, 12, true).rotateX(-Math.PI / 2).translate(0, 0, .5), flameMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { uTime: G.uTime, uJet: { value: 0 }, uPow: { value: 1 } },
   vertexShader: `varying vec3 vP, vN2, vV; void main(){ vP = position; vec4 w = modelViewMatrix * vec4(position, 1.); vN2 = normalMatrix * vec3(position.xy, 0.); vV = w.xyz; gl_Position = projectionMatrix * w; }`,
   fragmentShader: `varying vec3 vP, vN2, vV; uniform float uTime, uJet, uPow; void main(){ float z = vP.z, f = abs(dot(normalize(vN2), normalize(vV))), a = pow(f, 1.6) * pow(max(0., 1. - z), 1.5) * smoothstep(0., .03, z) * (.8 + .2 * sin(uTime * 90. + z * 24.));
     float dia = pow(max(0., cos(z * 44. - .5)), 5.) * (1. - z) * uJet; vec3 c = mix(mix(vec3(1., .82, .5), vec3(1., .3, .05), smoothstep(0., .6, z)), mix(vec3(.75, .6, 1.), vec3(.32, .16, 1.), smoothstep(0., .5, z)), uJet); gl_FragColor = vec4(c * (a * 3.2 + dia * pow(f, 3.) * 6.) * uPow, 1.); }` });
 const flames = [-1, 1].map(s => { const m = new THREE.Mesh(flameGeo, flameMat); m.userData.s = s; hero.add(m); m.layers.enable(1); m.frustumCulled = false; return m; });
-let rivalPaint; lite[0].traverse(e => { if (e.material?.name === "Paint") rivalPaint = e.material; });
-const paints = ["#c3141c", "#e8e4dc", "#e0a010", "#1c7a48", "#5a2a92"], rivals = paints.map((c, i) => {
-  const g = new THREE.Group(); g.rotation.order = "YXZ"; const paint = patch(rivalPaint.clone()); paint.color.set(c); paint.emissive.copy(paint.color).multiplyScalar(.08); const sets = lite.map(o => { const q = o.clone(); q.traverse(e => { if (e.material?.name === "Paint") e.material = paint; }); g.add(q); return q; });
-  scene.add(both(g)); return { g, sets, i, d: 40 + i * 34, u: i % 2 ? 3.4 : -3.4, y: 0, m: 0, v: 60 };
+hero.traverse(o => { if (o.isMesh && !flames.includes(o)) o.layers.disable(1); }); const ghost = lite.map(o => { const q = o.clone(); q.traverse(e => e.layers.set(1)); hero.add(q); return q; });   // the player's own reflection
+const NAMES = [["Вы", "#ffffff"], ["Рубин", "#c3141c"], ["Лёд", "#e8e4dc"], ["Янтарь", "#e0a010"], ["Изумруд", "#1c7a48"], ["Аметист", "#6a35b0"], ["Оникс", "#26262e"], ["Коралл", "#ff5a3c"], ["Лайм", "#8fc21a"], ["Бирюза", "#0fa3a3"], ["Роза", "#d8408a"], ["Медь", "#8a4a22"]];
+const flame2 = flameMat.clone(); flame2.uniforms.uTime = G.uTime; flame2.uniforms.uJet.value = 1;
+const rivals = NAMES.slice(1).map(([, c], i) => {
+  const g = new THREE.Group(); g.rotation.order = "YXZ"; const paint = patch(rivalPaint.clone()); paint.color.set(c); paint.emissive.copy(paint.color).multiplyScalar(.08); const sets = lite.map(o => { const q = o.clone(); q.traverse(e => { if (e.material === rivalPaint) e.material = paint; }); g.add(q); return q; });
+  const fire = [-1, 1].map(k => { const m = new THREE.Mesh(flameGeo, flame2); m.userData.s = k; g.add(m); return m; }); scene.add(g); return racer(i + 1, { g, sets, fire });
 }); pose(0);
+
+// ---------- gates: orange arches for the car, blue rings for the jet, a chequered one for start and finish ----------
+const lampO = patch(new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 1.7, .25) })), lampB = patch(new THREE.MeshBasicMaterial({ color: new THREE.Color(.35, 2.2, 5.5) })), lampX = patch(new THREE.MeshBasicMaterial({ color: "#5b5560" })), dark = patch(new THREE.MeshStandardMaterial({ color: "#1c1a22", roughness: .5, metalness: .4 }));
+const box = (w, h, l, x, y, z = 0) => BOX.clone().scale(w, h, l).translate(x, y, z), frameGeo = mergeGeometries([box(.9, 8.4, 1.2, -9.6, -.6), box(.9, 8.4, 1.2, 9.6, -.6), box(20.1, 1.1, 1.2, 0, 7.2)]), stripGeo = mergeGeometries([box(.25, 7, .2, -9.05, .2, .62), box(.25, 7, .2, 9.05, .2, .62), box(18.3, .25, .2, 0, 6.95, .62)]), ringGeo = new THREE.TorusGeometry(RING, .42, 10, 64), ringDark = mergeGeometries([0, 1, 2, 3].map(k => new THREE.BoxGeometry(2.6, 1.6, 1.6).translate(0, RING + .5, 0).rotateZ(k * Math.PI / 2 + Math.PI / 4)));
+const gates = GATES.map(g => { const o = new THREE.Group(), lit = new THREE.Mesh(g.air ? ringGeo : stripGeo, g.air ? lampB : lampO); o.add(lit, new THREE.Mesh(g.air ? ringDark : frameGeo, dark)); scene.add(both(o)); return { g, o, lit, at: -1, done: -1 }; });
+await document.fonts.load("800 90px Onest", "СТАРТ");
+const startGate = (() => {
+  const c = document.createElement("canvas"); c.width = 1024; c.height = 160; const x = c.getContext("2d"); x.fillStyle = "#f4efe6"; x.fillRect(0, 0, 1024, 160); x.fillStyle = "#15121a"; for (let i = 0; i < 26; i++) for (let k = 0; k < 4; k++) if ((i + k) % 2 && (i < 6 || i > 19)) x.fillRect(i * 40, k * 40, 40, 40); x.font = "800 62px Onest, sans-serif"; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText("СТАРТ • ФИНИШ", 520, 84);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; const m = patch(new THREE.MeshBasicMaterial({ map: t })), o = new THREE.Group(), bar = new THREE.Mesh(new THREE.PlaneGeometry(18.3, 2.86).translate(0, 8.6, .7), m); o.add(bar, new THREE.Mesh(frameGeo, dark));
+  const q = document.createElement("canvas"); q.width = 256; q.height = 32; const z = q.getContext("2d"); z.fillStyle = "#e9e4dc"; z.fillRect(0, 0, 256, 32); z.fillStyle = "#17141c"; for (let i = 0; i < 16; i++) for (let k = 0; k < 2; k++) if ((i + k) % 2) z.fillRect(i * 16, k * 16, 16, 16); const lt = new THREE.CanvasTexture(q); lt.colorSpace = THREE.SRGBColorSpace; o.add(new THREE.Mesh(new THREE.PlaneGeometry(16, 2).rotateX(-Math.PI / 2).translate(0, .05, 0), patch(new THREE.MeshLambertMaterial({ map: lt, polygonOffset: true, polygonOffsetFactor: -4 })))); scene.add(both(o)); return o;
+})();
+function placeGates() {
+  for (const q of gates) { const at = q.g.m + LAP * Math.ceil((s.d - 25 - q.g.m) / LAP); if (at !== q.at) { q.at = at; q.o.position.set(roadX(at) + q.g.u, roadY(at) + q.g.y, -at); q.o.rotation.y = -Math.atan(slope(roadX, at)); } q.o.visible = at - s.d < 1500; q.lit.material = q.done === at ? lampX : q.g.air ? lampB : lampO; }
+  const at = START + LAP * Math.ceil((s.d - 25 - START) / LAP); startGate.position.set(roadX(at), roadY(at), -at); startGate.rotation.y = -Math.atan(slope(roadX, at)); startGate.visible = at - s.d < 1500;
+}
+// rockets
+const rockets = [], shells = Array.from({ length: 14 }, () => { const g = new THREE.Group(), b = new THREE.Mesh(mergeGeometries([new THREE.CylinderGeometry(.13, .13, 1.5, 10), new THREE.ConeGeometry(.13, .45, 10).translate(0, .97, 0), new THREE.BoxGeometry(.7, .3, .03).translate(0, -.6, 0), new THREE.BoxGeometry(.03, .3, .7).translate(0, -.6, 0)]).rotateX(-Math.PI / 2), M.steel), f = new THREE.Mesh(flameGeo, flame2); f.position.z = .7; f.scale.set(.17, .17, 2.6); g.add(b, f); g.visible = false; scene.add(both(g)); return g; });
 
 // wing-tip ribbons
 const TN = 70, trails = [-1, 1].map(s => { const g = new THREE.BufferGeometry(), p = new Float32Array(TN * 6), a = new Float32Array(TN * 2), ix = []; for (let i = 1; i < TN; i++) ix.push(i * 2 - 2, i * 2 - 1, i * 2, i * 2, i * 2 - 1, i * 2 + 1); g.setAttribute("position", new THREE.BufferAttribute(p, 3).setUsage(THREE.DynamicDrawUsage)); g.setAttribute("aA", new THREE.BufferAttribute(a, 1).setUsage(THREE.DynamicDrawUsage)); g.setIndex(ix);
   const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: `attribute float aA; varying float vA; void main(){ vec4 m = viewMatrix * vec4(position, 1.); vA = aA * smoothstep(3., 9., -m.z); gl_Position = projectionMatrix * m; }`, fragmentShader: `varying float vA; void main(){ gl_FragColor = vec4(1.05, .98, .92, vA); }` })); m.frustumCulled = false; scene.add(m); return { s, g, pts: [] }; });
 // soft particles: spray, smoke, sparks
-const PN = 420, P = { i: 0, p: new Float32Array(PN * 3), v: new Float32Array(PN * 3), c: new Float32Array(PN * 4), s: new Float32Array(PN), life: new Float32Array(PN), max: new Float32Array(PN), grow: new Float32Array(PN), g: new Float32Array(PN), a: new Float32Array(PN) }, pg = new THREE.BufferGeometry();
+const PN = 900, P = { i: 0, p: new Float32Array(PN * 3), v: new Float32Array(PN * 3), c: new Float32Array(PN * 4), s: new Float32Array(PN), life: new Float32Array(PN), max: new Float32Array(PN), grow: new Float32Array(PN), g: new Float32Array(PN), a: new Float32Array(PN) }, pg = new THREE.BufferGeometry();
 pg.setAttribute("position", new THREE.BufferAttribute(P.p, 3)); pg.setAttribute("aC", new THREE.BufferAttribute(P.c, 4)); pg.setAttribute("aS", new THREE.BufferAttribute(P.s, 1));
 const dust = new THREE.Points(pg, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { uH: { value: 800 } }, vertexShader: `attribute vec4 aC; attribute float aS; uniform float uH; varying vec4 vC; void main(){ vC = aC; vec4 m = viewMatrix * vec4(position, 1.); gl_Position = projectionMatrix * m; gl_PointSize = min(aS * uH / max(-m.z, .5), 420.); vC.a *= smoothstep(1., 4., -m.z); }`, fragmentShader: `varying vec4 vC; void main(){ float r = length(gl_PointCoord - .5) * 2.; gl_FragColor = vec4(vC.rgb, vC.a * pow(max(0., 1. - r), 1.4)); }` })); dust.frustumCulled = false; scene.add(dust);
 function puff(p, v, col, a, size, life, grow = 0, g = 0) { const i = P.i = (P.i + 1) % PN; P.p.set([p.x, p.y, p.z], i * 3); P.v.set([v.x, v.y, v.z], i * 3); P.c.set([col.r, col.g, col.b, a], i * 4); P.a[i] = a; P.s[i] = size; P.life[i] = P.max[i] = life; P.grow[i] = grow; P.g[i] = g; }
@@ -113,33 +139,50 @@ const vapor = new THREE.Mesh(new THREE.TorusGeometry(2.5, .8, 14, 48).scale(1, 1
 const bits = Array.from({ length: 9 }, () => { const m = new THREE.Mesh(BOX, M.steel); m.scale.set(.08, .34, 2.6); m.visible = false; scene.add(m); return { m, v: V(0, 0, 0), t: 0 }; });
 
 // ---------- state ----------
-const s = { d: 0, u: 3.4, y: 0, vu: 0, vy: 0, v: 55, m: 0, to: 0, bank: 0, roll: 0, air: false, nitro: 0, slow: 0, hit: 0, crash: 0, cone: 0, side: 0, auto: true, flash: 0, t: 0, spin: 0 };
+const s = { ...racer(0), d: 0, u: 3.4, vu: 0, vy: 0, v: 55, bank: 0, roll: 0, air: false, nitro: 0, slow: 0, hit: 0, crash: 0, cone: 0, side: 0, auto: true, flash: 0, t: 0, wheel: 0 };
+const all = [s, ...rivals], game = { mode: "free", t: 0, shots: {} };   // mode: free ride, count(down), race, done
 const keys = new Set(), DOWN = c => keys.has(c), say = (t, ms = 1900) => { const n = $("note"); n.textContent = t; n.classList.add("on"); clearTimeout(say.t); say.t = setTimeout(() => n.classList.remove("on"), ms); };
 function shift(to = 1 - s.to) {
-  if (to === s.to) return; s.to = to; s.cone = 0; s.slow = calm ? 0 : 1; s.side = rnd(Math.floor(s.d), 5) > .5 ? 1 : -1; s.flash = calm ? 0 : .5; $("shift").textContent = to ? name(1) : name(0);
-  if (to) { s.vy = Math.max(s.vy, 6); s.air = true; } else if (s.auto === false && s.y > roadY(s.d) + 12) say("Складываемся и садимся на дорогу");
+  if (to === s.to) return; s.to = to; s.cone = 0; s.slow = calm ? 0 : 1; s.side = rnd(Math.floor(s.d), 5) > .5 ? 1 : -1; s.flash = calm ? 0 : .35; $("shift").textContent = to ? name(1) : name(0);
+  if (to) { s.vy = Math.max(s.vy, 6); s.air = true; }
 }
 function auto(on) { s.auto = on; $("auto").textContent = "Автопилот: " + (on ? "вкл" : "выкл"); $("auto").setAttribute("aria-pressed", on); }
-function go(i) { const base = Math.floor(s.d / LAP) * LAP, to = [150, 3900, 7150][i]; s.d = base + to; s.u = 0; s.vu = s.vy = 0; s.to = s.m = i ? 1 : 0; s.y = roadY(s.d) + (i ? 48 : 0); s.air = !!i; s.crash = 0; s.v = i ? 130 : 60; $("shift").textContent = i ? name(1) : name(0); rivals.forEach((r, k) => { r.d = s.d + 30 + k * 32; r.m = s.m; r.y = 0; }); trails.forEach(t => t.pts.length = 0); camPos.set(0, 0, 0); stream(s.d, true); refresh(true); }
-const touch = matchMedia("(pointer: coarse)").matches, name = jet => (jet ? "В машину" : "В самолёт") + (touch ? "" : " (пробел)");
-const steerKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "KeyA", "KeyD", "KeyW", "KeyS", "ShiftLeft", "ShiftRight"];
-function press(c, repeat) { if (steerKeys.includes(c)) { keys.add(c); if (s.auto) { auto(false); say("Управление у вас"); } } else if (!repeat && c === "Space") { shift(); if (s.auto) auto(false); } else if (!repeat && c === "KeyR") roll(); }
-function roll() { if (s.m > .9 && !s.roll) s.roll = (s.vu < 0 ? -1 : 1) * Math.PI * 2; }
-addEventListener("keydown", e => { if (e.ctrlKey || e.metaKey || e.altKey) return; if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault(); press(e.code, e.repeat); }); addEventListener("keyup", e => keys.delete(e.code)); addEventListener("blur", () => keys.clear());
-document.querySelectorAll("[data-key]").forEach(b => { const k = b.dataset.key; b.addEventListener("pointerdown", e => { b.setPointerCapture(e.pointerId); press(k); }); for (const t of ["pointerup", "pointercancel"]) b.addEventListener(t, () => keys.delete(k)); });
-document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { go(+b.dataset.go); b.blur(); }); $("shift").onclick = e => { shift(); if (s.auto) auto(false); e.currentTarget.blur(); }; $("auto").onclick = e => { auto(!s.auto); keys.clear(); e.currentTarget.blur(); };
-
-function pilot() {   // demo drive: shows every scene and both transformations
-  const m = mod(s.d), jet = (m > 2350 && m < 7250) || (m > 8250 && m < 9150); if (jet !== !!s.to && s.slow < .05) { shift(+jet); if (!jet) say("Самолёт складывается в машину"); else say(m < 3000 ? "Прямо с обрыва: машина становится самолётом" : "Снова в воздух"); }
-  const near = Math.abs(m - RIDGE); if (s.to && ((m > 5560 && m < 5580) || (m > 6700 && m < 6720))) roll();
-  let u = 2.6 * Math.sin(s.d / 210), y = 0; if (s.to) { u = m < 3400 ? 60 * ss(2350, 2700, m) * (1 - ss(3000, 3500, m)) : near < 500 ? 0 : m > 5250 && m < 6300 ? 90 : m > 7000 ? 9 * Math.sin(s.d / 160) : 55 * Math.sin(s.d / 420); y = near < 420 ? 42 : m > 5300 && m < 6200 ? 20 : m > 7000 ? 34 : 46 + 14 * Math.sin(s.d / 330); }
-  const tu = clamp((u - s.u) * .09 - s.vu * .05, -1, 1), ty = s.to ? clamp((y - (s.y - roadY(s.d))) * .08 - s.vy * .06, -1, 1) : .4; return { x: tu, y: ty, boost: (m > 900 && m < 1500) || (m > 2050 && m < 2500) || (m > 5350 && m < 6250) || (m > 7500 && m < 7900) };
+function go(i) {
+  const base = Math.floor(s.d / LAP) * LAP, to = [150, 3300, 6700][i]; reset(); s.d = base + to; s.u = i ? next(s.d).prev.u : 0; s.to = s.m = i ? 1 : 0; s.y = roadY(s.d) + (i ? 40 : 0); s.air = !!i; s.v = i ? 130 : 70; rivals.forEach((r, k) => Object.assign(r, racer(r.i), { d: s.d + (k % 3 ? 25 + k * 17 : -15 - k * 9), v: s.v, m: s.m, to: s.to, u: (k % 4 - 1.5) * 3.2, y: s.y })); arrive();
 }
-const wpos = V(0, 0, 0), q1 = V(0, 0, 0), q2 = V(0, 0, 0), WHITE = new THREE.Color("#cdb7b0"), SPARK = new THREE.Color(5, 2.2, .5), BLUE = new THREE.Color(1, 2.2, 5);
+function reset() { Object.assign(s, racer(0), { vu: 0, vy: 0, bank: 0, roll: 0, air: false, nitro: 0, slow: 0, hit: 0, crash: 0, cone: 0, flash: 0 }); rockets.length = 0; view.i = 0; view.yaw = view.pitch = 0; keys.clear(); }
+function arrive() { $("shift").textContent = name(s.to); trails.forEach(t => t.pts.length = 0); P.life.fill(0); P.c.fill(0); gates.forEach(g => g.done = -1); camPos.set(0, 0, 0); draw.z = -1; stream(s.d, true); refresh(true); }
+function mode(m) { game.mode = m; document.body.dataset.mode = m; game.t = 0; }
+function start() { mode("count"); game.t = -3.2; game.shots = {}; game.count = 0; reset(); grid(all); auto(false); arrive(); $("panel").hidden = true; }
+function free() { mode("free"); $("panel").hidden = true; auto(true); go(0); }
+function finish() { mode("done"); game.t = s.done; auto(true); view.i = 1; $("panel").hidden = false; $("menu").hidden = true; $("results").hidden = false; $("again").focus({ preventScroll: true }); results(); }
+const clock = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0").replace(".", ",")}`;
+function results() { const o = order(all), p = o.indexOf(s) + 1; $("title").textContent = p === 1 ? "Победа" : `${p} место из ${all.length}`; $("table").replaceChildren(...o.map(r => { const li = document.createElement("li"), dot = document.createElement("i"), t = document.createElement("span"), b = document.createElement("b"); dot.style.background = r === s ? "#ff9a3c" : NAMES[r.i][1]; t.textContent = NAMES[r.i][0]; b.textContent = r.done ? clock(r.done) : "едет"; if (r === s) li.className = "me"; li.append(dot, t, b); return li; })); $("sum").textContent = `Ворота ${s.got} из ${GATES.length * LAPS}, сбито соперников ${s.shot}`; }
+const touch = matchMedia("(pointer: coarse)").matches, name = jet => (jet ? "В машину" : "В самолёт") + (touch ? "" : " (пробел)");
+const steerKeys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "KeyA", "KeyD", "KeyW", "KeyS", "ShiftLeft", "ShiftRight"], view = { i: 0, yaw: 0, pitch: 0, a: 0, p: 0, drag: null, idle: 0 }, VIEWS = [["сзади", 0, 0], ["сбоку", 1.45, .02], ["спереди", 2.75, .06], ["сверху", .5, .75]];
+function look2() { view.i = (view.i + 1) % VIEWS.length; view.yaw = view.pitch = 0; say("Вид " + VIEWS[view.i][0], 1100); }
+function launch() { if (s.stun > 0 || game.mode === "count") return; if (!s.ammo) return say("Ракет нет: дают за каждые третьи ворота", 1400); const k = fire(s, all, rockets); if (k) { k.off = 0; if (!k.to) say("Мимо: впереди нет цели", 1200); } }
+function press(c, repeat) { if (game.mode === "done" || !$("panel").hidden) return; if (repeat && !steerKeys.includes(c)) return; if (c === "KeyC") return look2(); if (c === "KeyF") return launch(); if (steerKeys.includes(c)) { keys.add(c); if (s.auto) { auto(false); say("Управление у вас"); } } else if (c === "Space") { if (game.mode !== "count") shift(); if (s.auto) auto(false); } else if (c === "KeyR") roll(); }
+function roll() { if (s.m > .9 && !s.roll) s.roll = (s.vu < 0 ? -1 : 1) * Math.PI * 2; }
+addEventListener("keydown", e => { if (e.ctrlKey || e.metaKey || e.altKey) return; if (!$("panel").hidden) return; if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault(); if (e.code === "Escape" && game.mode !== "free") return free(); press(e.code, e.repeat); }); addEventListener("keyup", e => keys.delete(e.code)); addEventListener("blur", () => keys.clear());
+document.querySelectorAll("[data-key]").forEach(b => { const k = b.dataset.key; b.addEventListener("pointerdown", e => { b.setPointerCapture(e.pointerId); press(k); }); for (const t of ["pointerup", "pointercancel"]) b.addEventListener(t, () => keys.delete(k)); });
+document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { go(+b.dataset.go); b.blur(); }); $("shift").onclick = e => { press("Space"); e.currentTarget.blur(); }; $("view").onclick = e => { look2(); e.currentTarget.blur(); }; $("fire").onclick = e => { press("KeyF"); e.currentTarget.blur(); }; $("exit").onclick = $("ride").onclick = $("ride2").onclick = free; $("race").onclick = $("begin").onclick = $("again").onclick = e => { start(); e.currentTarget.blur(); };
+$("c").addEventListener("pointerdown", e => { $("c").setPointerCapture(e.pointerId); view.drag = [e.clientX, e.clientY]; }); $("c").addEventListener("pointermove", e => { if (!view.drag) return; view.yaw -= (e.clientX - view.drag[0]) * .008; view.pitch = clamp(view.pitch + (e.clientY - view.drag[1]) * .005, -.5, 1.2); view.drag = [e.clientX, e.clientY]; view.idle = 0; }); for (const t of ["pointerup", "pointercancel"]) $("c").addEventListener(t, () => { view.drag = null; });
+ $("auto").onclick = e => { auto(!s.auto); keys.clear(); e.currentTarget.blur(); };
+
+function pilot() {   // the autopilot drives by the same ideal line as the rivals
+  const { g, at } = next(s.d + 4), jet = g.air; if (jet !== !!s.to && s.t - (pilot.t || -9) > 1) { pilot.t = s.t; shift(+jet); }
+  if (s.to && at - s.d > 480 && at - s.d < 486) roll();
+  const [lu, ly] = line(s.d + s.v * .45), u = s.to ? lu : 2.6 * Math.sin(s.d / 210); return { x: clamp((u - s.u) * .09 - s.vu * .05, -1, 1), y: s.to ? clamp((ly - (s.y - roadY(s.d))) * .1 - s.vy * .06, -1, 1) : 1, boost: s.boost ? s.n > .03 : s.n > .7 };
+}
+function boom(k) {   // a rocket has hit
+  const o = k.to, p = V(roadX(o.d) + o.u, o.y + .8, -o.d), v = -o.v * .7; if (o.d - s.d < 900 && o.d - s.d > -60) { for (let i = 0; i < 46; i++) { const a = Math.random() * 6.28, b = Math.random() * 2 - .6, c = 4 + 12 * Math.random(); puff(p, q2.set(Math.cos(a) * c, b * c, v + Math.sin(a) * c), i % 3 ? SPARK : FIRE, 1, .3 + Math.random() * .9, .35 + .5 * Math.random(), 1.5, 6); } for (let i = 0; i < 16; i++) puff(p, q2.set((Math.random() - .5) * 9, 2 + 6 * Math.random(), v * .8), SMOKE, .7, 1.5, 1.5, 4); }
+  if (o === s) { s.vy = 0; s.vu = (Math.random() < .5 ? -1 : 1) * 14; s.flash = calm ? 0 : 1; say("В вас попали"); } else if (k.by === s) say("Сбит: " + NAMES[o.i][0]);
+}
+const wpos = V(0, 0, 0), q1 = V(0, 0, 0), q2 = V(0, 0, 0), WHITE = new THREE.Color("#cdb7b0"), PALE = new THREE.Color("#e6dcd6"), SPARK = new THREE.Color(5, 2.2, .5), BLUE = new THREE.Color(1, 2.2, 5), FIRE = new THREE.Color(6, 1, .15), SMOKE = new THREE.Color("#2b2526");
 function simulate(dt) {
-  s.t += dt; const inp = s.auto ? pilot() : { x: (DOWN("ArrowRight") || DOWN("KeyD")) - (DOWN("ArrowLeft") || DOWN("KeyA")), y: (DOWN("ArrowUp") || DOWN("KeyW")) - (DOWN("ArrowDown") || DOWN("KeyS")), boost: DOWN("ShiftLeft") || DOWN("ShiftRight") };
-  const jet = s.to, ry = roadY(s.d), before = s.v; s.nitro += ((inp.boost ? 1 : 0) - s.nitro) * Math.min(1, dt * 5);
-  const top = jet ? 135 + 115 * s.nitro : 62 + 12 * inp.y * (inp.y > 0 ? 1 : 2.6) + 34 * s.nitro; s.v += (top - s.v) * Math.min(1, dt * (jet ? 1.1 : 1.3));
+  s.t += dt; game.t += game.mode === "free" ? 0 : dt; const hold = game.mode === "count", d0 = s.d; if (hold && game.t >= 0) { mode("race"); say("Вперёд!", 900); } const inp = s.auto ? pilot() : { x: (DOWN("ArrowRight") || DOWN("KeyD")) - (DOWN("ArrowLeft") || DOWN("KeyA")), y: (DOWN("ArrowUp") || DOWN("KeyW")) - (DOWN("ArrowDown") || DOWN("KeyS")), boost: DOWN("ShiftLeft") || DOWN("ShiftRight") }; if (s.stun > 0 && s.to) inp.x *= .4;
+  const jet = s.to, ry = roadY(s.d), before = s.v; engine(s, inp.y, inp.boost, s.nitro, dt); if (hold) { s.v = 0; s.boost = false; inp.x = 0; } s.nitro += (+s.boost - s.nitro) * Math.min(1, dt * 5); const sv = Math.max(s.v, 25);
   if (jet) {
     s.vu += (inp.x * 46 - s.vu) * Math.min(1, dt * 2.4); s.vy += (inp.y * 34 - s.vy) * Math.min(1, dt * 2.2);
     const c = corridor(s.d + s.v * .8); let floor = -1e9; for (const k of [0, .35, .8, 1.4]) floor = Math.max(floor, Math.max(0, height(s.u, s.d + s.v * k)) - k * 9); floor += 5 + 6 * s.m;
@@ -159,36 +202,43 @@ function simulate(dt) {
   }
   s.u += s.vu * dt; s.y += s.vy * dt; s.d += s.v * dt;
   if (!jet && s.air && s.y <= roadY(s.d)) { s.y = roadY(s.d); s.air = false; s.vy = 0; for (let i = 0; i < 26; i++) puff(hero.localToWorld(q1.set((i % 2 ? 1 : -1) * .9, .1, 1.4)), q2.set((Math.random() - .5) * 9, 1 + 3 * Math.random(), -s.v * .8), WHITE, .3, .9, .9, 3); }
-  if (before < 215 && s.v >= 215 && jet) s.cone = 1; s.cone = Math.max(0, s.cone - dt * .9);
-  s.m = clamp(s.m + Math.sign(s.to - s.m) * s.real / 1.55, Math.min(s.m, s.to), Math.max(s.m, s.to)); s.flash = Math.max(0, s.flash - dt * 2.2);
+  if (before < 195 && s.v >= 195 && jet) s.cone = 1; s.cone = Math.max(0, s.cone - dt * .9);
+  s.m = clamp(s.m + Math.sign(s.to - s.m) * s.real / MORPH, Math.min(s.m, s.to), Math.max(s.m, s.to)); s.flash = Math.max(0, s.flash - dt * 2.2);
   if (s.roll) { const k = Math.sign(s.roll) * Math.min(Math.abs(s.roll), dt * 6.5); s.roll -= k; if (Math.abs(s.roll) < .01) s.roll = 0; }
   s.bank += ((jet ? s.vu / 46 * 1.05 : s.air ? s.vu * .02 : -s.vu * .006) - s.bank) * Math.min(1, dt * 6);
   // place the vehicle
-  const rs = slope(roadX, s.d), head = -Math.atan(rs + s.vu / s.v), grade = Math.atan(s.air ? s.vy / s.v * 1.3 : slope(roadY, s.d)); hero.position.set(roadX(s.d) + s.u, s.y + .03, -s.d); hero.rotation.set(grade, head, -s.bank - (s.roll ? Math.sign(s.roll) * Math.PI * 2 - s.roll : 0) - (s.crash ? ss(0, 1, s.crash) * Math.sin(s.crash * 3.14) * 1.4 : 0)); if (s.crash) s.crash = Math.max(0, s.crash - dt * .8); if (!s.air) hero.rotation.z = -s.bank; hero.updateMatrixWorld(true);
-  pose(ss(0, 1, s.m)); s.spin -= (s.air ? 25 : s.v / .35) * dt; wheels.forEach(w => { w.rotation.x = s.spin % 6.2832; w.rotation.y = w.name.startsWith("SpinF") ? -s.vu * .018 * (1 - s.m) : 0; });
+  if (s.spin) s.spin = Math.max(0, s.spin - dt * 1.1);
+  const rs = slope(roadX, s.d), head = -Math.atan(rs + s.vu / sv) + (jet ? 0 : ss(0, 1, s.spin) * 6.2832), grade = Math.atan(s.air ? s.vy / sv * 1.3 : slope(roadY, s.d)); hero.position.set(roadX(s.d) + s.u, s.y + .03, -s.d); hero.rotation.set(grade, head, -s.bank - (s.roll ? Math.sign(s.roll) * Math.PI * 2 - s.roll : 0) - (jet ? ss(0, 1, s.spin) * 6.2832 : 0) - (s.crash ? ss(0, 1, s.crash) * Math.sin(s.crash * 3.14) * 1.4 : 0)); if (s.crash) s.crash = Math.max(0, s.crash - dt * .8); if (!s.air) hero.rotation.z = -s.bank; hero.updateMatrixWorld(true);
+  pose(ss(0, 1, s.m)); ghost[0].visible = s.m < .5; ghost[1].visible = s.m >= .5; s.wheel -= (s.air ? 25 : s.v / .35) * dt; wheels.forEach(w => { w.rotation.x = s.wheel % 6.2832; w.rotation.y = w.name.startsWith("SpinF") ? -s.vu * .018 * (1 - s.m) : 0; });
   const m = ss(.2, 1, s.m), pw = s.m > .5 ? .3 + .7 * s.nitro : s.nitro; flameMat.uniforms.uJet.value = m; flameMat.uniforms.uPow.value = pw; flames.forEach(f => { f.visible = pw > .02; f.position.set(f.userData.s * (.63 - .01 * m), .36 + .155 * m, 2.3 + .92 * m); const r = .085 + .1 * m; f.scale.set(r, r, (1.6 + 3.6 * m) * (.35 + .65 * pw)); });
   // spray and smoke behind the wheels
-  if (!s.air) for (let i = 0; i < 2; i++) puff(hero.localToWorld(q1.set((i ? 1 : -1) * (.85 + Math.random() * .2), .12, 1.7)), q2.set((Math.random() - .5) * 3, .8 + 1.6 * Math.random(), -s.v * (.5 + .2 * Math.random())), WHITE, .1 + .1 * Math.abs(inp.x), .35, .6, 1.7);
+  if (!s.air && s.v > 15) for (let i = 0; i < 2; i++) puff(hero.localToWorld(q1.set((i ? 1 : -1) * (.85 + Math.random() * .2), .12, 1.7)), q2.set((Math.random() - .5) * 3, .8 + 1.6 * Math.random(), -s.v * (.5 + .2 * Math.random())), WHITE, .1 + .1 * Math.abs(inp.x), .35, .6, 1.7);
   if (s.slow > .3 && !calm) for (let i = 0; i < 2; i++) puff(hero.localToWorld(q1.set((Math.random() - .5) * 3, .3 + Math.random() * .7, (Math.random() - .5) * 4)), q2.set((Math.random() - .5) * 6, Math.random() * 5, -s.v * .93), BLUE, 1, .1, .45, 0, 6);
   for (let i = 0; i < PN; i++) if (P.life[i] > 0) { P.life[i] -= dt; for (let k = 0; k < 3; k++) P.p[i * 3 + k] += P.v[i * 3 + k] * dt; P.v[i * 3 + 1] -= P.g[i] * dt; P.s[i] += P.grow[i] * dt; P.c[i * 4 + 3] = P.a[i] * Math.max(0, P.life[i] / P.max[i]); } for (const k of ["position", "aC", "aS"]) pg.attributes[k].needsUpdate = true;
   bits.forEach(b => { if (b.t > 0) { b.t -= dt; b.v.y -= 14 * dt; b.m.position.addScaledVector(b.v, dt); b.m.rotation.x += dt * 5; b.m.rotation.y += dt * 3; b.m.visible = b.t > 0; } });
   vapor.visible = s.cone > .02; vapor.material.uniforms.uA.value = Math.sin(s.cone * 3.14); vapor.scale.setScalar(.75 + (1 - s.cone) * .8); vapor.position.set(0, .5, .4 + (1 - s.cone) * 1.5);
-  // rivals keep close: they transform a moment after the player
+  const got = !hold && cross(s, d0); if (got && !got.ok && game.mode === "free") s.stun = 0; else if (got) { const q = gates[GATES.indexOf(got.g)]; if (got.ok) { q.done = q.at; s.flash = calm ? 0 : .3; } else say(got.g.air ? "Мимо кольца: нужен самолёт, штраф" : "Мимо арки: нужна машина на дороге, штраф", 2300); }
+  if (s.stun > 0 && Math.random() < .6) puff(hero.localToWorld(q1.set(0, .7, 1.5)), q2.set((Math.random() - .5) * 3, 2, -s.v * .8), SMOKE, .5, .8, .9, 2.5);
   for (const r of rivals) {
-    const base = s.to ? 128 : 59, gap = r.d - s.d; r.v += (base * (1 + .05 * Math.sin(s.t * .13 + r.i * 2)) + (gap < -60 ? 14 : 0) + (gap < -300 ? 60 : 0) - (gap > 260 ? 12 : 0) - r.v) * Math.min(1, dt); r.d += r.v * dt; if (gap < -900 || gap > 1300) r.d = s.d + (gap < 0 ? -60 : 330) + r.i * 25;
-    r.m = clamp(r.m + (s.to - .5) * dt * (1.1 - r.i * .12), 0, 1); const c = corridor(r.d), lane = r.i % 2 ? 3.6 : -3.6, k = ss(.4, 1, r.m), wantU = lane * (1 - k) + k * clamp((r.i - 2) * 17 + 8 * Math.sin(s.t * .5 + r.i), c.l + 3, c.r - 3); let fl = Math.max(0, height(r.u, r.d + 40), height(r.u, r.d)); const wantY = roadY(r.d) * (1 - k) + k * Math.min(48, Math.max(roadY(r.d) + 20 + r.i * 6, fl + 9));
-    r.u += (wantU - r.u) * Math.min(1, dt * 1.5); r.y += (wantY - r.y) * (r.y ? Math.min(1, dt * (r.m > 0 ? 2 : 8)) : 1); if (r.m === 0) r.y = roadY(r.d); r.sets[0].visible = r.m < .5; r.sets[1].visible = r.m >= .5;
-    r.g.position.set(roadX(r.d) + r.u, r.y + .03, -r.d); r.g.rotation.set(Math.atan(slope(roadY, r.d)) * (1 - k), -Math.atan(slope(roadX, r.d)), -(wantU - r.u) * .06 * k); r.g.visible = gap > -40 && gap < 1400; const close = Math.abs(gap) < 70; if (close !== r.close) { r.close = close; r.g.traverse(o => { o.castShadow = close; }); }
+    if (!hold) drive(r, all, s, dt, s.t); const gap = r.d - s.d; if (game.mode === "free" && (gap < -300 || gap > 900)) Object.assign(r, racer(r.i), { d: s.d + (gap < 0 ? 420 : -70) + r.i * 6, v: s.v, to: s.to, m: s.m, y: s.y, u: s.to ? s.u : 0 });
+    r.spin = Math.max(0, r.spin - dt * .6); r.g.visible = gap > -45 && gap < 1100; if (!r.g.visible) continue; const k = r.m, x = ss(0, 1, r.spin) * 12.566; r.sets[0].visible = k < .5; r.sets[1].visible = k >= .5; r.sets[+(k >= .5)].scale.setScalar(.72 + .28 * Math.abs(k * 2 - 1)); if (Math.abs(k - .5) < .4 && gap < 400) puff(q1.copy(r.g.position), q2.set((Math.random() - .5) * 6, 3, -r.v * .9), BLUE, 1, .16, .4);
+    r.lean2 = (r.lean2 || 0) + ((r.lean || 0) - (r.lean2 || 0)) * Math.min(1, dt * 6); r.g.position.set(roadX(r.d) + r.u, r.y + .03, -r.d); r.g.rotation.set(Math.atan(slope(roadY, r.d)) * (1 - k), -Math.atan(slope(roadX, r.d) + r.lean2 / Math.max(r.v, 25)) + (r.to ? 0 : x), -r.lean2 * .03 * k - (r.to ? x : 0));
+    const pw = k > .5 ? .35 + .65 * (r.nitro || 0) : r.nitro || 0; r.fire.forEach(f => { f.visible = pw > .05 && gap < 500; f.position.set(f.userData.s * .63, .36 + .155 * k, 2.3 + .92 * k); f.scale.set(.085 + .1 * k, .085 + .1 * k, (1.6 + 3.6 * k) * pw); }); if (r.stun > 0 && gap < 500) puff(q1.copy(r.g.position), q2.set(0, 3, -r.v * .6), SMOKE, .5, 1, 1.1, 3);
+    const near = Math.abs(gap) < 70; if (near !== r.near) { r.near = near; r.g.traverse(o => { if (o.isMesh && !r.fire.includes(o)) o.castShadow = near; if (near) o.layers.enable(1); else o.layers.disable(1); }); }
   }
+  if (!hold) { bump(all); if (game.mode === "race") shoot(all, s, rockets, dt, game.t, game.shots); fly(rockets, dt, boom, () => {}); }
+  shells.forEach((g, i) => { const k = rockets[i]; g.visible = !!k; if (!k) return; g.position.set(roadX(k.d) + k.u, k.y, -k.d); g.rotation.y = -Math.atan(slope(roadX, k.d)); if (Math.abs(k.d - s.d) < 600) puff(q1.copy(g.position), q2.set(0, .4, 0), PALE, .5, .35, .8, 1.3); });
+  if (game.mode === "race" || game.mode === "done") for (const r of all) if (!r.done && r.d >= FINISH) { r.done = game.t; if (r === s) finish(); }
 }
 // ---------- camera ----------
 const camPos = V(0, 0, 0), look = V(0, 0, 0), vel = V(0, 0, 0); let fov = 62;
 function follow(dt) {
-  const m = ss(0, 1, s.m), port = cam.aspect < .9 ? 1.18 : 1, back = (6.6 + 4.6 * m + 1.1 * s.nitro) * port * (1 - .2 * s.slow), up = 2.25 + 1.0 * m, th = -Math.atan(slope(roadX, s.d) + s.vu / s.v * (.5 - .2 * m)), sw = s.slow * s.side * (port > 1 ? .5 : 1), a = th + sw;
-  q1.set(hero.position.x + Math.sin(a) * back, hero.position.y + up - s.vy * .035 * m - (s.slow * .7), hero.position.z + Math.cos(a) * back); q1.y = Math.max(q1.y, height(s.u, s.d - back) + 1.1, zone(s.d)[0] > .5 || zone(s.d)[1] > .5 ? 1.2 : 0);
-  if (!camPos.lengthSq()) camPos.copy(q1); camPos.z = q1.z; camPos.x += (q1.x - camPos.x) * Math.min(1, dt * ((s.air ? 5 : 9) + 14 * s.slow)); camPos.y += (q1.y - camPos.y) * Math.min(1, dt * (s.air ? (s.to ? 6 + 22 * s.slow : 16) : 14)); cam.position.copy(camPos);
+  if (!view.drag && (view.idle += dt) > 1.8) { view.yaw -= view.yaw * Math.min(1, dt * 3); view.pitch -= view.pitch * Math.min(1, dt * 3); } const vk = Math.min(1, dt * (view.drag ? 18 : 5)); view.a += (VIEWS[view.i][1] + view.yaw - view.a) * vk; view.p += (VIEWS[view.i][2] + view.pitch - view.p) * vk;
+  const m = ss(0, 1, s.m), port = cam.aspect < .9 ? 1.18 : 1, sl = Math.sin(Math.PI * s.slow), side = Math.min(1, Math.abs(view.a)), dist = (6.6 + 4.6 * m + 1.1 * s.nitro) * port * (1 - .12 * sl), back = dist * Math.cos(view.p), up = (2.25 + 1.0 * m) * (1 - .55 * side) + dist * Math.sin(view.p), th = -Math.atan(slope(roadX, s.d) + s.vu / Math.max(s.v, 25) * (.5 - .2 * m)), a = th + sl * s.side * .28 + view.a;
+  q1.set(hero.position.x + Math.sin(a) * back, hero.position.y + up - s.vy * .035 * m - sl * .4, hero.position.z + Math.cos(a) * back); q1.y = Math.max(q1.y, height(q1.x - roadX(-q1.z), -q1.z) + 1.1, zone(s.d)[0] > .5 || zone(s.d)[1] > .5 ? 1.2 : 0);
+  if (!camPos.lengthSq()) camPos.copy(q1); camPos.z = q1.z; camPos.x += (q1.x - camPos.x) * Math.min(1, dt * ((s.air ? 5 : 9) + 14 * Math.max(sl, side))); camPos.y += (q1.y - camPos.y) * Math.min(1, dt * (s.air ? (s.to ? 6 + 22 * Math.max(sl, side) : 16) : 14)); cam.position.copy(camPos);
   if (s.nitro > .5 && !calm) cam.position.add(q2.set((Math.random() - .5), (Math.random() - .5), 0).multiplyScalar(.035));
-  const fwd = 11 * (1 - s.slow * (port > 1 ? 1 : .9)); look.set(hero.position.x - Math.sin(th) * fwd, hero.position.y + 1.15 + .5 * m + slope(roadY, s.d) * fwd * (s.air ? 0 : 1), hero.position.z - Math.cos(th) * fwd); cam.up.set(0, 1, 0); cam.lookAt(look); cam.rotateZ(-s.bank * .22 * m);
+  const fwd = 11 * Math.max(0, Math.cos(view.a)) * (1 - ss(0, 1, side)) * Math.cos(view.p); look.set(hero.position.x - Math.sin(th) * fwd, hero.position.y + (1.15 + .5 * m) * (1 - .4 * side) + slope(roadY, s.d) * fwd * (s.air ? 0 : 1), hero.position.z - Math.cos(th) * fwd); cam.up.set(0, 1, 0); cam.lookAt(look); cam.rotateZ(-s.bank * .22 * m * (1 - side));
   fov += ((cam.aspect < .9 ? 74 : 60) + 13 * s.nitro - fov) * Math.min(1, dt * 4); cam.fov = fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld();
 }
 // ---------- wet road mirror: the scene seen from under the road ----------
@@ -203,7 +253,7 @@ function reflect() {
 }
 // ---------- picture ----------
 const post = makePost(R), F = post.U;
-const force = new URLSearchParams(location.search).get("q"); let level = force ? +force : 1;   // 0 best … 4 lightest; adapts to the computer
+const force = new URLSearchParams(location.search).get("q"); let level = force ? +force : 1;   // 0 best … 4 lightest; adapts to the computer, down to 3
 function size() { const w = innerWidth, h = innerHeight, k = [Math.min(devicePixelRatio, 1.5), 1, .85, .7, .55][level] ; R.setPixelRatio(k); R.setSize(w, h, false); post.size(Math.round(w * k), Math.round(h * k)); mirrorOn = level < 4; rt.setSize(Math.round(w * k * .36), Math.round(h * k * .36)); cam.aspect = w / h; cam.updateProjectionMatrix(); dust.material.uniforms.uH.value = h * k; }
 addEventListener("resize", size); size();
 let envAt = -1e9;
@@ -212,22 +262,37 @@ function trail() {
   for (const t of trails) { const on = s.m > .97 ? clamp(Math.abs(s.vu) / 40 + s.nitro * .8 + .12, 0, 1) : 0; t.pts.unshift([hero.localToWorld(V(t.s * 3.4, .52, .9)), on]); if (t.pts.length > TN) t.pts.pop(); const p = t.g.attributes.position.array, a = t.g.attributes.aA.array; for (let i = 0; i < TN; i++) { const q = t.pts[Math.min(i, t.pts.length - 1)], w = .025 + i * .0022; p.set([q[0].x - w, q[0].y - w * .3, q[0].z, q[0].x + w, q[0].y + w * .3, q[0].z], i * 6); a[i * 2] = a[i * 2 + 1] = q[1] * .6 * (1 - i / TN) * (i < t.pts.length ? 1 : 0); } t.g.attributes.position.needsUpdate = t.g.attributes.aA.needsUpdate = true; }
 }
 let shown = -1;
+// ---------- map and signs ----------
+const track = $("track"), TL = track.getTotalLength(), MAP = Array.from({ length: 241 }, (_, i) => track.getPointAtLength(i / 240 * TL)), svg = (t, a, up) => { const e = document.createElementNS("http://www.w3.org/2000/svg", t); for (const k in a) e.setAttribute(k, a[k]); up.append(e); return e; };
+const spot = m => { const i = mod(m) / LAP * 240, k = Math.floor(i), f = i - k; return [MAP[k].x + (MAP[k + 1].x - MAP[k].x) * f, MAP[k].y + (MAP[k + 1].y - MAP[k].y) * f]; };
+GATES.forEach((g, i) => { const from = GATES[(i || GATES.length) - 1].m, len = mod(g.m - from), a = { d: track.getAttribute("d"), pathLength: LAP, class: g.air ? "sky" : "road" }; svg("path", { ...a, "stroke-dasharray": `${i ? len : g.m} ${LAP}`, "stroke-dashoffset": i ? -from : 0 }, $("legs")); }); svg("path", { d: track.getAttribute("d"), pathLength: LAP, class: "road", "stroke-dasharray": `${LAP - GATES.at(-1).m} ${LAP}`, "stroke-dashoffset": -GATES.at(-1).m }, $("legs"));
+GATES.forEach(g => { const [x, y] = spot(g.m); svg("circle", { cx: x, cy: y, r: 1.9, class: "gate" }, $("legs")); }); { const [x, y] = spot(START); svg("rect", { x: x - 7, y: y - 1.5, width: 14, height: 3, class: "line" }, $("legs")); }
+const dots = [...rivals, s].map(r => svg("circle", { r: r === s ? 6 : 3.6, class: r === s ? "me" : "", fill: r === s ? "#ff9a3c" : NAMES[r.i][1] }, $("dots")));
+const put = (id, t) => { const e = $(id); if (e.textContent !== t) e.textContent = t; };
+function hud() {
+  const o = order(all), p = o.indexOf(s), a = o[p - 1], { g, at } = next(s.d), n = Math.round((at - s.d) / 10) * 10, racing = game.mode === "race"; put("place", String(p + 1)); put("lap", `Круг ${clamp(Math.floor((s.d - START) / LAP) + 1, 1, LAPS)} из ${LAPS}`); put("time", clock(Math.max(0, game.t))); put("ahead", !racing ? "" : a ? `Впереди ${NAMES[a.i][0]}, ${((a.d - s.d) / Math.max(s.v, 40)).toFixed(1).replace(".", ",")} с` : "Вы первый");
+  put("ammo", String(s.ammo)); put("ammo2", String(s.ammo)); $("fire").disabled = !s.ammo; $("fuel").style.transform = `scaleX(${s.n.toFixed(3)})`; $("sign").className = "sign racing " + (g.air ? "sky" : "road") + (+g.air === s.to ? "" : " wrong"); put("sign", `${g.air ? "Кольцо: самолёт" : "Арка: машина"}, ${n} м`);
+  [...rivals, s].forEach((r, i) => { const [x, y] = spot(r.d); dots[i].setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`); }); const danger = rockets.some(k => k.to === s); $("alarm").classList.toggle("on", danger); if (danger) put("alarm", s.m > .9 ? "Ракета сзади! Бочка: R" : "Ракета сзади! Резко в сторону");
+  if (game.mode === "count") { const c = Math.ceil(-game.t); if (c !== game.count && c > 0 && c < 4) { game.count = c; say(String(c), 800); } } if (game.mode === "done" && draw.n % 30 === 0) results();
+}
+function aim() { const t = game.mode === "done" || game.mode === "count" || !s.ammo || s.stun > 0 ? null : lock(s, all), e = $("aim"); if (t) { q1.copy(t.g.position); q1.y += .9; const far = q1.distanceTo(cam.position); q1.project(cam); if (q1.z < 1 && Math.abs(q1.x) < 1 && Math.abs(q1.y) < 1) { const w = clamp(2600 / far, 26, 120); e.style.cssText = `transform: translate(${((q1.x * .5 + .5) * innerWidth - w / 2).toFixed(1)}px, ${((.5 - q1.y * .5) * innerHeight - w / 2).toFixed(1)}px); width: ${w.toFixed(0)}px; height: ${w.toFixed(0)}px; opacity: 1`; return; } } e.style.opacity = 0; }
+draw.n = 0;
 function draw(dt) {
   R.info.reset();
-  G.uTime.value += dt; stream(s.d); refresh(); follow(dt); if (dt) trail(); sky.position.copy(cam.position); water.position.set(cam.position.x, 0, cam.position.z - 1500);
+  G.uTime.value += dt; stream(s.d); refresh(); placeGates(); follow(dt); if (dt) trail(); sky.position.copy(cam.position); water.position.set(cam.position.x, 0, cam.position.z - 1500);
   sun.target.position.set(hero.position.x, hero.position.y, hero.position.z - 26); sun.position.copy(sun.target.position).addScaledVector(G.uSunDir.value, 210); sun.target.updateMatrixWorld();
   R.shadowMap.needsUpdate = true; reflect(); q1.copy(G.uSunDir.value).multiplyScalar(4000).add(cam.position).project(cam); const vis = clamp(1.6 - Math.hypot(q1.x, q1.y) * .55, 0, 1); F.uSun2.value.set(q1.x * .5 + .5, q1.y * .5 + .5, q1.z < 1 ? vis : 0);
-  q1.copy(hero.position); q1.y += .7; q1.project(cam); F.uFocus.value.set(q1.x * .5 + .5, q1.y * .5 + .5, (1.5 + 2.2 * s.m) / (2 * cam.position.distanceTo(hero.position) * Math.tan(cam.fov * .00873)) * 1.15); F.uBlur.value = calm ? 0 : (.045 + .13 * s.nitro) * (1 - s.slow * .8); F.uFlash.value = s.flash * .22; F.uSeed.value = G.uTime.value % 7; post.render(scene, cam);
-  const sp = Math.round(s.v * 3.6); if (Math.abs(sp - shown) > 1) { shown = sp; $("speed").textContent = sp; $("place").textContent = 1 + rivals.filter(r => r.d > s.d).length; } const z = zone(s.d), zi = z.indexOf(Math.max(...z)); if (draw.z !== zi) { draw.z = zi; document.querySelectorAll("[data-go]").forEach((b, i) => b.setAttribute("aria-current", i === zi)); }
+  q1.copy(hero.position); q1.y += .7; q1.project(cam); F.uFocus.value.set(q1.x * .5 + .5, q1.y * .5 + .5, (1.5 + 2.2 * s.m) / (2 * cam.position.distanceTo(hero.position) * Math.tan(cam.fov * .00873)) * 1.15); F.uBlur.value = calm ? 0 : (.045 + .13 * s.nitro) * (1 - Math.min(1, Math.abs(view.a)) * .75) * Math.min(1, s.v / 60); F.uFlash.value = s.flash * .22; F.uSeed.value = G.uTime.value % 7; aim(); post.render(scene, cam);
+  const sp = Math.round(s.v * 3.6); if (Math.abs(sp - shown) > 1) { shown = sp; $("speed").textContent = sp; } if (++draw.n % 5 === 0) hud(); const z = zone(s.d), zi = z.indexOf(Math.max(...z)); if (draw.z !== zi) { draw.z = zi; document.querySelectorAll("[data-go]").forEach((b, i) => b.setAttribute("aria-current", i === zi)); }
 }
-function step(real) { s.slow = Math.max(0, s.slow - real * .5); s.real = real / 2; const dt = real * (1 - .72 * ss(0, .55, s.slow)); for (let i = 0; i < 2; i++) simulate(dt / 2); return dt; }
-stream(0, true); refresh(true); step(.016); draw(.016); $("msg").classList.add("off"); $("shift").textContent = name(0);
-let last = performance.now(), frames = 0, slowN = 0; const gl = R.getContext(), px = new Uint8Array(4);
-function frame(t) {   // every 40th frame is timed to the end of drawing; two slow ones in a row lower the resolution. The gap between frames is no guide: browsers slow down pages in the background
-  const real = Math.min(.05, Math.max(0, t - last) / 1000), probe = ++frames % 40 === 0; last = t;
-  if (!window.__hold) { const a = performance.now(); draw(step(real)); if (probe) { gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); frame.ms = performance.now() - a; slowN = frame.ms > 25 ? slowN + 1 : 0; if (!force && slowN > 1 && level < 4) { level++; slowN = 0; size(); } } }
+function step(real) { s.slow = Math.max(0, s.slow - real / MORPH); s.real = real / 2; const dt = real; for (let i = 0; i < 2; i++) simulate(dt / 2); return dt; }
+document.querySelectorAll(".total").forEach(e => { e.textContent = all.length; }); mode("free"); go(0); step(.016); draw(.016); hud(); $("msg").classList.add("off"); $("panel").hidden = false; $("begin").focus({ preventScroll: true });
+let last = performance.now(), gaps = [];
+function frame(t) {   // the middle one of 60 gaps between frames decides about the resolution; only while the page is in front, browsers slow down pages in the background
+  const real = Math.min(.05, Math.max(0, t - last) / 1000), gap = t - last; last = t; if (!window.__hold) draw(step(real));
+  if (document.hasFocus() && gap < 200) gaps.push(gap); if (gaps.length > 60) { frame.ms = gaps.sort((a, b) => a - b)[30]; gaps = []; if (!force && frame.ms > 27 && level < 3) { level++; size(); } }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 // for checks in the browser console: __hold = true freezes the picture, step() and draw() move it by hand
-window.__game = { s, step, draw, go, shift, auto, info: () => ({ level, ms: frame.ms, calls: R.info.render.calls, tris: R.info.render.triangles }) };
+window.__game = { s, all, game, rockets, view, start, free, press, keys, launch, cam, step, draw, go, shift, auto, info: () => ({ level, ms: frame.ms, calls: R.info.render.calls, tris: R.info.render.triangles }) };

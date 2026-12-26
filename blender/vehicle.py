@@ -53,7 +53,7 @@ def cyl(r, x0, x1, at, m, seg=40, axis="X", r2=None, name="Cyl"):
         for s in range(seg):
             a = 2 * math.pi * s / seg; c, d = rr * math.cos(a), rr * math.sin(a); v.append(Vector(at) + Vector((q, c, d) if axis == "X" else (c, q, -d) if axis == "Y" else (c, d, q)))
     f = [(s, (s + 1) % seg, seg + (s + 1) % seg, seg + s)[::-1] for s in range(seg)] + [tuple(range(seg)), tuple(range(2 * seg - 1, seg - 1, -1))]
-    return mesh(name, v, f, m)
+    return fix(mesh(name, v, f, m))
 def lathe(prof, at, m, seg=40, axis="Y", name="Lathe"):
     """prof = [(r, along)] closed tube"""
     v, f, n = [], [], len(prof)
@@ -62,7 +62,7 @@ def lathe(prof, at, m, seg=40, axis="Y", name="Lathe"):
             a = 2 * math.pi * s / seg; c, d = r * math.cos(a), r * math.sin(a); v.append(Vector(at) + Vector((c, q, d) if axis == "Y" else (q, c, d)))
     for i in range(n):
         for s in range(seg): f.append((i * seg + s, i * seg + (s + 1) % seg, (i + 1) % n * seg + (s + 1) % seg, (i + 1) % n * seg + s))
-    o = mesh(name, v, f, m); return o
+    return fix(mesh(name, v, f, m))
 
 # ---------- body surface ----------
 def spline(tab, y):
@@ -119,7 +119,7 @@ tail = [patch("l", -C, C, -2.4, -2.05, .735, .775, Red, .012), patch("g", -C, C,
 part("Core", [strip] + tail + [patch("vent%d" % k, -.3, .3, -1.95 + .11 * k, -1.89 + .11 * k, .6, 1.2, Dark) for k in range(4)])
 chin = dup(outer, "chin"); boolean(chin, box(-C, C, 1.93 + GAP, 2.4, 0, 2), "INTERSECT")
 part("Chin", [chin, patch("grille", -C, C, 2.0, 2.4, .2, .33, Dark, .012)], (0, 1.93, .2), (0, -.35, -.02), (-88, 0, 0), (0, .4))
-hull = fix(body(-.055, wmax=.44, m=Grey, y0=-2.2, y1=2.0, name="Hull"))
+hull = fix(body(-.055, wmax=.44, m=Grey, y0=-2.2, y1=2.0, NY=28, NA=28, name="Hull"))
 part("Hull", [hull])
 # greenhouse: the cabin becomes the canopy
 GT = [(-1.72, .9), (-1.35, .99), (-.85, 1.13), (-.3, 1.205), (.05, 1.195), (.45, 1.06), (.8, .9), (1.02, .775)]; GW = [(-1.72, .4), (-1.3, .56), (-.6, .69), (.1, .72), (.6, .7), (1.02, .6)]
@@ -130,7 +130,7 @@ def cabin(off, m, name, y0=-1.72, y1=1.02, a0=0, a1=1, rail=False):
         for s in range(NA + 1):
             a = math.pi * (a0 + (a1 - a0) * s / NA); c, d = math.cos(a), math.sin(a); v.append((w * math.copysign(abs(c) ** .55, c) * (1 - .24 * max(0, d) ** 2), y, b + (t - b) * max(0, d) ** .62))
     n = NA + 1; f = [(j * n + s, j * n + s + 1, (j + 1) * n + s + 1, (j + 1) * n + s)[::-1] for j in range(NY) for s in range(NA)]
-    if a0 == 0 and a1 == 1 and y0 == -1.72: f += [tuple(range(n)), tuple(range((NY + 1) * n - 1, NY * n - 1, -1)), ] + [(j * n, (j + 1) * n, (j + 1) * n + NA, j * n + NA) for j in range(NY)]
+    if a0 == 0 and a1 == 1 and y0 == -1.72: f += [tuple(range(n)), tuple(range((NY + 1) * n - 1, NY * n - 1, -1)), ] + [(j * n, (j + 1) * n, (j + 1) * n + NA, j * n + NA) for j in range(NY)]; return fix(mesh(name, v, f, m))   # closed glass
     return mesh(name, v, f, m)
 part("Canopy", [cabin(0, Glass, "glass"), cabin(.007, Paint, "roof", -1.72, .02, .36, .64)] + [cabin(.008, Paint, "pil", y, y + w, 0, 1) for y, w in ((-.62, .07), (.98, .04))] + [cabin(.009, Paint, "arch%d" % k, -1.5, .98, a, a + .022) for k, a in enumerate((.115, .863))])
 # nose cone hidden under the hood
@@ -234,8 +234,9 @@ if mode == "look":
     for spec in (rest[1:] or ["front:0", "back:0", "side:0", "front:24", "back:24", "front:48", "back:48", "top:48"]):
         k, fr = spec.split(":"); loc, at = shots[k]; fr = int(fr); S.frame_set(fr); s = .62 + .34 * fr / LAST; aim(c, Vector(at) + (Vector(loc) - Vector(at)) * s, at); S.render.filepath = f"{out}/{k}_{fr:02d}.png"; bpy.ops.render.render(write_still=True)
 elif mode == "export":
+    bpy.ops.wm.save_as_mainfile(filepath=f"{out}/hero.blend", copy=True)   # without the light copies: for the mesh check
     def lite(fr, name):   # one light mesh per pose for the other racers
-        S.frame_set(fr); o = join(name, [dup_world(q) for q in list(S.objects) if q.type == "MESH" and not q.name.startswith(("Lite", "Engine", "Caliper"))]); m = o.modifiers.new("D", "DECIMATE"); m.ratio = .22; bpy.context.view_layer.update(); return bake(o, 40)
+        S.frame_set(fr); o = join(name, [dup_world(q) for q in list(S.objects) if q.type == "MESH" and not q.name.startswith(("Lite", "Engine", "Caliper"))]); m = o.modifiers.new("D", "DECIMATE"); m.ratio = .15; bpy.context.view_layer.update(); return bake(o, 40)
     def dup_world(q): n = bpy.data.objects.new("t", q.data.copy()); link(n); n.data.transform(q.matrix_world); return n
     for fr, name in ((0, "LiteCar"), (LAST, "LiteJet")): print("PARTS", name, sum(len(p.vertices) - 2 for p in lite(fr, name).data.polygons))
     S.frame_set(0)
